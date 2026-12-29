@@ -40,7 +40,7 @@ sealed unsafe class Reel{
  volatile bool stop;Thread worker;Flat.Link link;readonly System.Windows.Threading.Dispatcher ui=System.Windows.Threading.Dispatcher.CurrentDispatcher;
  Reel(string path){file=path;}
  public static View Open(string path,P window,D.Size size,Action failed){
- var view=new View(new Flat(window,size),failed);Reel reel;
+ var view=new View(new Flat(window,size,3),failed);Reel reel;
  if(!open.TryGetValue(path,out reel)||reel.link.Lost){reel=open[path]=new Reel(path){link=Flat.Link.Open()};}
  view.reel=reel;lock(reel.views)reel.views.Add(view);
  if(reel.worker==null){reel.worker=new Thread(reel.Run){IsBackground=true,Name="Drift video"};reel.worker.SetApartmentState(ApartmentState.MTA);reel.worker.Start();}
@@ -87,7 +87,7 @@ sealed unsafe class Reel{
  if(w==0){if(Fn<NativeSize>(engine,40)(engine,out w,out h)<0||w<1||h<1){w=0;events.ready=false;continue;}}
  long time;bool fresh=tick(engine,out time)==0,stale=all.Any(v=>v.stale);
  if(fresh||stale&&drawn){
- drawn=true;lock(link.gate)foreach(var v in all)if(v.active||v.stale)Draw(engine,transfer,v,w,h);
+ drawn=true;lock(link.gate)foreach(var v in all)if(v.active&&fresh||v.stale)Draw(engine,transfer,v,w,h);
  }
  // Follow the compositor while playing. Paused video costs nothing.
  if(!playing&&drawn&&!all.Any(v=>v.stale))wake.WaitOne();else if(!playing&&!drawn)wake.WaitOne(50);else if(DwmFlush()!=0)wake.WaitOne(8);
@@ -99,7 +99,8 @@ sealed unsafe class Reel{
  float* src=stackalloc float[4];src[0]=(seen.Left-at.Left)/(float)at.Width;src[1]=(seen.Top-at.Top)/(float)at.Height;src[2]=(seen.Right-at.Left)/(float)at.Width;src[3]=(seen.Bottom-at.Top)/(float)at.Height;
  int* dst=stackalloc int[4];dst[0]=seen.Left;dst[1]=seen.Top;dst[2]=seen.Right;dst[3]=seen.Bottom;int black=unchecked((int)0xff000000);
  Stage.Check(transfer(engine,v.flat.Back,src,dst,&black));
- int hr=v.flat.Show();if(hr==0)v.stale=false;else if(hr!=unchecked((int)0x887a000a)&&hr<0)Stage.Check(hr);
+ int hr=v.flat.Show();// A busy display gets the current frame on the next pass.
+ if(hr==0)v.stale=false;else if(hr==unchecked((int)0x887a000a))v.stale=true;else if(hr<0)Stage.Check(hr);
  }
 }
 // A child window inside the control window for the video preview.

@@ -61,9 +61,19 @@ Mobile scenes use Direct3D 11 and DirectComposition for both the desktop and the
 
 ## Memory
 
+Measured on an HP Envy laptop with a 2560 x 1600 120 Hz panel and a 2560 x 1440 60 Hz monitor, both playing with the window hidden. Values are private working set, the number Task Manager shows. The 1.7 test ran with a larger surface for the second monitor, so the gap is partly due to that.
+
+| Wallpaper | 1.7 | 1.9 |
+| --- | --- | --- |
+| Red Warbler, 120 and 60 fps | 1,081 MB | 173 MB |
+| 8K photo | 1,071 MB | 233 MB |
+| GIF | 1,479 to 3,005 MB | 327 MB |
+| 4K 60 fps video | 2,443 MB | about 335 MB |
+
+
 - Mobile scene textures are decoded a few rows at a time, compressed to BC7 and handed to the GPU. No decoded copy stays in system memory. Small layers that BC7 would visibly change stay uncompressed.
 - Displays showing the same scene share one Direct3D device and one set of textures.
 - Scene textures drop to half or quarter size when the largest connected display cannot show the extra detail. Photos and GIFs are decoded at the size they appear on each display.
 - The scene preview uses the same textures as the desktop.
 - Effects run in one pass per layer, so they need no extra full-screen buffers.
-- Desktop photos, GIFs and videos are drawn into one swap chain per display. Videos use Media Foundation with hardware decoding, and displays showing the same video share one decoder. If Media Foundation cannot open a file, Drift falls back to the WPF player, which needs more memory.
+- Desktop photos, GIFs and videos are drawn into one swap chain per display. Videos use Media Foundation with hardware decoding, and displays showing the same video share one decoder. A 4K 60 fps test video reached about 59 fps on both displays. If Media Foundation cannot open a file, Drift falls back to the WPF player, which needs more memory.

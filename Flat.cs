@@ -33,8 +33,10 @@ sealed unsafe class Flat:IDisposable{
  public bool Lost{get{return Stage.Fn<Call>(dev,39)(dev)<0;}}
  public void Close(){if(--users>0)return;if(current==this)current=null;Marshal.Release(ctx);Marshal.Release(dev);}
  }
- readonly Link link;D.Size screen,canvas;P chain,back,compositor,target,visual;Stage.Swap present;
- public Flat(P window,D.Size size){
+ readonly Link link;readonly int buffers;D.Size screen,canvas;P chain,back,compositor,target,visual;Stage.Swap present;
+ // Video needs a third buffer to reach full speed. Two are enough for photos and GIFs.
+ public Flat(P window,D.Size size,int count=2){
+ buffers=count;
  screen=size;link=Link.Open();
  try{
  var id=typeof(IDevice).GUID;Stage.Check(DCompositionCreateDevice(Z,ref id,out compositor));
@@ -60,7 +62,7 @@ sealed unsafe class Flat:IDisposable{
  if(size==canvas&&chain!=Z)return;
  P next,buffer;Guid fid=new Guid("50c83a1c-e072-4c48-87b0-3630fa36a6d0"),tex=new Guid("6f15aaf2-d208-4e89-9ab4-489535d34f9c");P factory;
  Stage.Check(CreateDXGIFactory1(ref fid,out factory));
- try{int* desc=stackalloc int[12];desc[0]=size.Width;desc[1]=size.Height;desc[2]=87;desc[3]=0;desc[4]=1;desc[5]=0;desc[6]=32;desc[7]=2;desc[8]=0;desc[9]=3;desc[10]=3;desc[11]=0;
+ try{int* desc=stackalloc int[12];desc[0]=size.Width;desc[1]=size.Height;desc[2]=87;desc[3]=0;desc[4]=1;desc[5]=0;desc[6]=32;desc[7]=buffers;desc[8]=0;desc[9]=3;desc[10]=3;desc[11]=0;
  Stage.Check(Stage.Fn<Stage.Chain>(factory,24)(factory,link.dev,desc,Z,out next));
  }finally{Marshal.Release(factory);}
  int hr=Stage.Fn<Stage.GetBuffer>(next,9)(next,0,ref tex,out buffer);if(hr<0){Marshal.Release(next);Stage.Check(hr);}
