@@ -70,18 +70,24 @@ sealed class MobileTexture {
  }}
  // Only the layout is kept. Pixels are decoded a few rows at a time when a renderer asks for them.
  public const int MaxShift=2,Align=4<<MaxShift;
- public int left,top,w,h,width,height;
+ public int left,top,w,h,width,height,kind,bytes;
+ // Size of the picture inside the padded texture.
+ public double ScaleX,ScaleY;
  public int UsedWidth{get{return Math.Min(width,w-left);}}
  public int UsedHeight{get{return Math.Min(height,h-top);}}
  public static int Size(byte[] data){
  if(data.Length<88)throw new InvalidDataException("Unsupported mobile texture encoding");
  int w=I(data,67),h=I(data,71);
- if(w<4||h<4||w>8192||h>8192||(w%4+h%4)!=0||I(data,18)!=5||I(data,79)!=w*h)throw new InvalidDataException("Unsupported mobile texture encoding");
- return w*h;
+ int kind=I(data,18),size=kind==8?w*h*2:w*h;
+ // 5 is ETC2 with alpha. Masks are 8 (two channels) or 9 (one channel).
+ if(w<4||h<4||w>8192||h>8192||(kind!=5&&kind!=8&&kind!=9)||(kind==5&&(w%4+h%4)!=0)||I(data,79)!=size)throw new InvalidDataException("Unsupported mobile texture encoding");
+ return size;
  }
  public static void Read(byte[] data,byte[] texels){Expand(data,texels,Size(data));}
  public MobileTexture(byte[] data,byte[] t){
- w=I(data,67);h=I(data,71);Read(data,t);
+ w=I(data,67);h=I(data,71);kind=I(data,18);bytes=Size(data);Read(data,t);
+ ScaleX=I(data,34)>0&&I(data,34)<=w?I(data,34)/(double)w:1;ScaleY=I(data,38)>0&&I(data,38)<=h?I(data,38)/(double)h:1;
+ if(kind!=5){width=w;height=h;return;}
  left=w;top=h;int right=0,bottom=0;
  for(int y=0;y<h;y+=4)for(int x=0;x<w;x+=4){
  int p=y*w+x*4;if(t[p]==0&&t[p+1]<16)continue;
@@ -116,6 +122,14 @@ sealed class MobileTexture {
  Parallel.For(0,height>>shift+2,
  ()=>new[]{new int[width*(4<<shift)],shift==0?null:new int[wide*4]},
  (row,state,buf)=>{Rows(t,row,shift,buf[0],buf[1]);use(row,shift==0?buf[0]:buf[1]);return buf;},buf=>{});
+ }
+ // Masks: one or two bytes per pixel, optionally averaged down.
+ public byte[] Mask(byte[] t,int shift,out int wide,out int high){
+ int n=1<<shift,ch=kind==8?2:1;wide=w>>shift;high=h>>shift;var data=new byte[wide*high*ch];
+ for(int y=0;y<high;y++)for(int x=0;x<wide;x++)for(int c=0;c<ch;c++){
+ int sum=0;for(int j=0;j<n;j++)for(int i=0;i<n;i++)sum+=t[((y*n+j)*w+x*n+i)*ch+c];
+ data[(y*wide+x)*ch+c]=(byte)((sum+(n*n>>1))/(n*n));}
+ return data;
  }
  public byte[] Pixels(byte[] t,int shift){
  int row=(width>>shift)*16;var data=new byte[row*(height>>shift+2)];

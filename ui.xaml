@@ -18,17 +18,15 @@
 <StackPanel Grid.Row="1">
 <TextBlock Name="title" FontSize="24" FontWeight="SemiBold" Margin="0,12,0,2" TextTrimming="CharacterEllipsis"/>
 <TextBlock Name="detail" Foreground="#A8B1C3" TextTrimming="CharacterEllipsis"/>
-<StackPanel Orientation="Horizontal" Margin="0,11,0,4"><ComboBox Name="rate" SelectedIndex="0" ToolTip="Desktop target per display · Mobile preview up to 30 fps" Margin="0,0,12,0" Width="96" VerticalContentAlignment="Center"><ComboBoxItem>Eco · 10 fps</ComboBoxItem><ComboBoxItem>15 fps</ComboBoxItem><ComboBoxItem>30 fps</ComboBoxItem><ComboBoxItem>60 fps</ComboBoxItem><ComboBoxItem>120 fps</ComboBoxItem></ComboBox><CheckBox Name="mute" Content="Mute" IsChecked="True"/><CheckBox Name="battery" Content="Pause on battery"/><CheckBox Name="games" Content="Auto-pause" IsChecked="True"/></StackPanel>
-<StackPanel Orientation="Horizontal" Margin="0,6,0,0"><Button Name="apply" Background="#90F1CD" Foreground="#101B1C" FontWeight="SemiBold" Content="Set wallpaper"/><Button Name="pause" Margin="8,0" Content="Pause"/><Button Name="stop" Content="Restore desktop"/><Button Name="fit" Content="Fill" Margin="8,0,0,0" ToolTip="Cycle through Fill, Fit and Stretch"/></StackPanel>
+<StackPanel Orientation="Horizontal" Margin="0,11,0,4"><ComboBox Name="rate" SelectedIndex="0" ToolTip="Desktop target per display · Preview up to 60 fps" Margin="0,0,12,0" Width="96" VerticalContentAlignment="Center"><ComboBoxItem>Eco · 10 fps</ComboBoxItem><ComboBoxItem>15 fps</ComboBoxItem><ComboBoxItem>30 fps</ComboBoxItem><ComboBoxItem>60 fps</ComboBoxItem><ComboBoxItem>120 fps</ComboBoxItem></ComboBox><CheckBox Name="mute" Content="Mute" IsChecked="True"/><CheckBox Name="battery" Content="Pause on battery"/><CheckBox Name="games" Content="Auto-pause" IsChecked="True"/></StackPanel>
+<StackPanel Orientation="Horizontal" Margin="0,6,0,0"><Button Name="apply" Background="#90F1CD" Foreground="#101B1C" FontWeight="SemiBold" Content="Set wallpaper"/><Button Name="pause" Margin="8,0" Content="Pause"/><Button Name="stop" Content="Restore desktop"/><Button Name="fit" Content="Fill" Margin="8,0,0,0" ToolTip="Cycle through Fill, Fit and Stretch"/><Button Name="customize" Content="Customize" Margin="8,0,0,0" IsEnabled="False" ToolTip="Change this wallpaper's settings"/></StackPanel>
 </StackPanel></Grid>
 <Border Grid.Column="2" Background="#1A1D25" CornerRadius="12" Padding="15">
-<DockPanel><TextBlock DockPanel.Dock="Top" Text="Library" FontWeight="SemiBold" FontSize="19" Margin="0,0,0,12"/>
+<Grid><DockPanel Name="shelf"><TextBlock DockPanel.Dock="Top" Text="Library" FontWeight="SemiBold" FontSize="19" Margin="0,0,0,12"/>
 <Button Name="scan" DockPanel.Dock="Top" Margin="0,0,0,10" Content="Scan Steam Workshop" ToolTip="Find downloaded Wallpaper Engine videos"/><TextBlock DockPanel.Dock="Bottom" Text="Drop media, .mpkg or a folder" Foreground="#A8B1C3" FontSize="12" Margin="0,10,0,0"/>
-<ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Name="library"/></ScrollViewer></DockPanel></Border></Grid>
+<ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Name="library"/></ScrollViewer></DockPanel>
+<DockPanel Name="tuner" Visibility="Collapsed"><TextBlock DockPanel.Dock="Top" Text="Customize" FontWeight="SemiBold" FontSize="19" Margin="0,0,0,12"/>
+<StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,10,0,0"><Button Name="back" Content="Library" Padding="14,8"/><Button Name="reset" Content="Reset all" Padding="14,8" Margin="8,0,0,0"/></StackPanel>
+<ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Name="options" Margin="0,0,8,0"/></ScrollViewer></DockPanel></Grid></Border></Grid>
 <Grid Grid.Row="2" Margin="0,12,0,0"><Button Name="quit" Content="Quit" HorizontalAlignment="Right" Padding="14,5"/><TextBlock Name="status" VerticalAlignment="Center" Margin="0,0,70,0" Foreground="#90F1CD" TextWrapping="Wrap" FontSize="13"/></Grid>
 </Grid></Window>
-
-
-
-
-

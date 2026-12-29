@@ -4,7 +4,7 @@ A portable animated wallpaper player for Windows 11 x64, built with C# and WPF.
 
 ## Run
 
-Build the app using the steps below, then open `outputs\Drift-1.8.exe`. Choose one of three animated scenes or drop a local video, GIF or image onto the window. Click **Set wallpaper**. Close the window to keep playing in the tray. Use **Restore desktop** to remove the wallpaper, or **Quit** to exit.
+Build the app using the steps below, then open `outputs\Drift-1.9.exe`. Choose one of three animated scenes or drop a local video, GIF or image onto the window. Click **Set wallpaper**. Close the window to keep playing in the tray. Use **Restore desktop** to remove the wallpaper, or **Quit** to exit.
 
 Video format support depends on Windows codecs. Start with an H.264 MP4. Click **Scan Steam Workshop** to find downloaded Wallpaper Engine Video projects. You can also drop the project folder or project.json onto Drift. The scan reads local Steam library metadata only. It does not subscribe, download or copy files. Unsubscribing can remove the video. Scene, Web and Application projects require Wallpaper Engine. Recent file paths stay in the local app data folder.
 
@@ -12,7 +12,24 @@ Video format support depends on Windows codecs. Start with an H.264 MP4. Click *
 
 Open a local .mpkg file from a trusted creator. Drift recognizes the Red Warbler mobile export named 红鸾樱落.mpkg in the current user's Downloads folder and preselects it if present. Keep that file in place. The artwork is separate from the executable and source archive.
 
-This experimental renderer targets PKGM0018, LZ4-compressed ETC2 RGBA8 textures and planar MDLV0019 meshes with MDLA0005 tracks. It reads data only. No project scripts or shaders are executed. Red Warbler uses adjusted layer offsets, a simplified set of layers and replacement particles. Audio response, original shader effects, editable project properties, desktop .pkg files and general compatibility are unsupported. Other projects may render incorrectly or fail to open. Red Warbler starts with a 120 fps desktop target when plugged in and 30 fps when launched on battery. The 120 setting requests the high-performance graphics adapter. Changing to a lower setting selects the default adapter. Each screen has a separate rendering thread capped to the selected target or display refresh, whichever is lower. A 59 Hz mode is treated as 60. The title shows successful DXGI frame submissions per second and the target for each active mobile scene. The compositor can drop frames after submission. This is not a measure of physical panel scanout. The mobile preview and fallback path are limited to 30 fps. The original bone animation is interpolated from its 30 fps keys.
+This experimental renderer targets PKGM0018, LZ4-compressed ETC2 RGBA8 textures and planar MDLV0019 meshes with MDLA0005 tracks. It reads data only. No project scripts or shaders are executed. Drift has its own versions of these effects: water waves, foliage sway, shake, twirl, pulse, opacity, tint, hue shift and simple audio bars. Layer positions, depth, keyframes, masks and particles come from the file. Unknown effects are skipped, so other projects may look different from the original or fail to open. Desktop .pkg files are unsupported.
+
+Some parts of a scene rely on files that ship with Wallpaper Engine and not with the scene. Drift draws its own petals, fog and light, and uses Windows fonts for the clocks. The mobile export has no music files.
+
+Red Warbler starts with a 120 fps desktop target when plugged in and 30 fps when launched on battery. The 120 setting requests the high-performance graphics adapter. Changing to a lower setting selects the default adapter. Each screen has a separate rendering thread capped to the selected target or display refresh, whichever is lower. A 59 Hz mode is treated as 60. The title shows successful DXGI frame submissions per second and the target for each active mobile scene. The compositor can drop frames after submission. This is not a measure of physical panel scanout. The preview is limited to 60 fps. The original bone animation is interpolated from its 30 fps keys.
+
+### Customize
+
+Select a scene and click **Customize**. Changes apply at once to the preview and the desktop, and are saved for that wallpaper.
+
+- **Scene** has the backgrounds, your own background picture, petals, smoke, flames, mouse petals, flowing motion and mouse depth.
+- **Clock** has eight styles in two corners, colors, 12-hour time and seconds.
+- **Music** and **Bottom bars** set the bars that follow the PC's sound.
+- **Text** shows your own words.
+
+Drag a clock or text in the preview to move it. **Reset all** goes back to the wallpaper's defaults.
+
+The music bars read the level of whatever the PC is playing. The sound is measured in memory and is never recorded or sent. The capture runs only while a scene that uses it is playing. Turn it off with **React to PC sound**. Mouse effects read the cursor position only.
 
 Red Warbler by 熠烛, original art by 是扶苏吖. Creator page https://www.bilibili.com/video/BV1TE421j7hn/
 
@@ -40,12 +57,13 @@ The executable is written to outputs. No package downloads are required.
 
 While moving or resizing the control window, Drift holds built-in scene and GIF frames and defers display checks. Video playback continues. Windows controls window movement independently of the wallpaper frame rate. Eco targets 10 fps. Choose 15, 30, 60 or 120 fps for smoother built-in scenes. Actual frame rates depend on Windows, display refresh and rendering load. It does not change the frame rate of imported media. The preview pauses while the same file is running on the desktop, and is unloaded while the window is hidden. The title shows approximate process CPU use across all logical processors, excluding GPU and compositor costs. Auto-pause checks the foreground window against each display independently. In span mode a single foreground window must cover the whole canvas.
 
-Mobile scenes use Direct3D 11 and DirectComposition, with WPF for the preview and fallback. The app compiles its own fixed shaders locally. It does not run imported shader code. It runs without elevation and leaves the saved Windows wallpaper intact. For built-in scenes the app compares a few exposed desktop pixels to the expected sky gradient after applying the scene. It stores no screenshots. This test checks color only, not motion. The integration depends on undocumented Explorer behavior.
+Mobile scenes use Direct3D 11 and DirectComposition for both the desktop and the preview. Windows' software renderer is the fallback. The app compiles its own fixed shaders locally. It does not run imported shader code. It runs without elevation and leaves the saved Windows wallpaper intact. For built-in scenes the app compares a few exposed desktop pixels to the expected sky gradient after applying the scene. It stores no screenshots. This test checks color only, not motion. The integration depends on undocumented Explorer behavior.
 
 ## Memory
 
 - Mobile scene textures are decoded a few rows at a time, compressed to BC7 and handed to the GPU. No decoded copy stays in system memory. Small layers that BC7 would visibly change stay uncompressed.
 - Displays showing the same scene share one Direct3D device and one set of textures.
 - Scene textures drop to half or quarter size when the largest connected display cannot show the extra detail. Photos and GIFs are decoded at the size they appear on each display.
-- The scene preview loads at a quarter of the width and height.
-- Each video has one decoder, shared by the preview and every display.
+- The scene preview uses the same textures as the desktop.
+- Effects run in one pass per layer, so they need no extra full-screen buffers.
+- Desktop photos, GIFs and videos are drawn into one swap chain per display. Videos use Media Foundation with hardware decoding, and displays showing the same video share one decoder. If Media Foundation cannot open a file, Drift falls back to the WPF player, which needs more memory.

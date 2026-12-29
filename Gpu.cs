@@ -9,14 +9,14 @@ using P=System.IntPtr;
 
 // x64 D3D11 and DXGI. Displays showing the same scene share one device and one copy of its textures.
 // Every use of the device context, including Present, holds the gate.
-sealed unsafe class Stage{
+sealed unsafe class Stage:ICanvas{
  public readonly object gate=new object();
  static readonly Dictionary<string,Stage> active=new Dictionary<string,Stage>();
  string key;int users;
  [DllImport("d3d11.dll")]static extern int D3D11CreateDevice(P adapter,int driver,P sw,uint flags,P levels,int count,int sdk,out P dev,out int feature,out P ctx);
  [DllImport("dxgi.dll")]static extern int CreateDXGIFactory1(ref Guid id,out P factory);
  [DllImport("d3dcompiler_47.dll",CharSet=CharSet.Ansi)]static extern int D3DCompile(string text,P len,string file,P defs,P inc,string entry,string profile,int flags,int flags2,out P code,out P error);
-  static readonly P Z=P.Zero;
+ static readonly P Z=P.Zero;
  internal static T Fn<T>(P o,int slot) where T:class{return (T)(object)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(Marshal.ReadIntPtr(o),slot*8),typeof(T));}
  internal static void Check(int hr){if(hr<0)Marshal.ThrowExceptionForHR(hr);}
  delegate int Make(P o,void* desc,void* init,out P handle);
@@ -28,212 +28,134 @@ sealed unsafe class Stage{
  internal delegate int GetBuffer(P o,int idx,ref Guid id,out P result);
  delegate void SetValue(P o,P val);
  delegate void Sh(P o,P shader,P classes,int n);
- delegate void Bind(P o,int start,int count,ref P value);
+ delegate void Bind(P o,int start,int count,P* value);
  delegate void VBuffer(P o,int start,int n,ref P buffer,ref int stride,ref int offset);
  delegate void IBuffer(P o,P buffer,int fmt,int offset);
  delegate void RenderTarget(P o,int n,ref P target,P ds);
  delegate void State(P o,P state,P factors,uint mask);
  delegate void VPort(P o,int n,float* view);
  delegate void Clear(P o,P target,float* color);
- delegate void Update(P o,P resource,int sub,P box,float* src,int row,int slice);
- delegate void Draw(P o,int count,int offset,int b);
+ delegate void Update(P o,P resource,int sub,int* box,void* src,int row,int slice);
+ delegate void DrawIndexed(P o,int count,int offset,int b);
  internal delegate int Swap(P o,int sync,int flags);
  internal delegate void Empty(P o);
+ delegate int MakeState(P o,void* desc,out P result);
+ delegate int Latency(P o,int frames);
+ delegate int Preferred(P factory,uint index,int preference,ref Guid iid,out P adapter);
  struct Initial{public P data;public int pitch,slice;}
  struct Input{public P name;public int semantic,format,slot,offset,kind,step;}
+ // One or two COM pointers: a texture view, a pixel shader, or a vertex and index buffer.
+ sealed class Res{public P a,b;public int stride,kind;}
  readonly List<P> resources=new List<P>();
  P Keep(P p){resources.Add(p);return p;}
- internal P dev,ctx;P constants,vs,ps,layout,sampler,blend,raster;bool packed;
- VBuffer vertex;IBuffer index;Bind texture;RenderTarget bindRT;Clear clear;Update update;Draw draw;VPort port;
- const string shader=@"
- cbuffer Scene : register(b0) {float4 screen; float4 transform; float4 origin; float4 bones[512];};
- struct InV {float4 pos:TEXCOORD0;float4 ids:TEXCOORD1;float4 weights:TEXCOORD2;};
- struct OutV{float4 pos:SV_POSITION;float2 uv:TEXCOORD0;float2 clipSpace:TEXCOORD1;};
- OutV VS(InV v){
- float3 p=float3(v.pos.xy,1);
- float2 xy=p.xy;
- if(origin.z>0){xy=0;
- [unroll] for(int k=0;k<4;k++){int ix=int(v.ids[k])*2;
- xy+=float2(dot(bones[ix].xyz,p),dot(bones[ix+1].xyz,p))*v.weights[k];}}
- float2 loc=float2(dot(transform.xy,xy),dot(transform.zw,xy))+origin.xy;
- OutV result;result.pos=float4(loc*screen.xy,0,1);result.uv=v.pos.zw;result.clipSpace=loc*screen.zw;return result;}
- Texture2D art:register(t0);SamplerState samp:register(s0);
- float4 PS(OutV v):SV_TARGET{clip(1-abs(v.clipSpace));return art.Sample(samp,v.uv);}";
- void Compile(bool pixel){
- P blob,error;int hr=D3DCompile(shader,(P)shader.Length,null,Z,Z,pixel?"PS":"VS",pixel?"ps_4_0":"vs_4_0",32768,0,out blob,out error);
- if(error!=Z){string msg=Marshal.PtrToStringAnsi(Fn<Blob>(error,3)(error));Marshal.Release(error);if(hr<0)throw new Exception(msg);}
- Check(hr);try{
- P ptr=Fn<Blob>(blob,3)(blob),len=Fn<Blob>(blob,4)(blob),obj;
- Check(Fn<Shader>(dev,pixel?15:12)(dev,ptr,len,Z,out obj));Keep(obj);
- if(pixel){ps=obj;return;}vs=obj;
- var s=Marshal.StringToHGlobalAnsi("TEXCOORD");
- try{Input* inputs=stackalloc Input[3];
- for(int i=0;i<3;i++)inputs[i]=new Input{name=s,semantic=i,slot=0,kind=0,step=0,format=2,offset=i*16};
- Check(Fn<Layout>(dev,11)(dev,inputs,3,ptr,len,out layout));Keep(layout);
- }finally{Marshal.FreeHGlobal(s);}
- }finally{Marshal.Release(blob);}
+ internal P dev,ctx;P frameBuffer,boneBuffer;readonly P[] vertexShaders=new P[3],layouts=new P[3];bool packed;Scene scene;
+ VBuffer vertex;IBuffer index;Bind texture;RenderTarget bindRT;Clear clear;Update update;DrawIndexed draw;VPort port;Sh setVertex,setPixel;SetValue setLayout;
+ P Compile(string source,string entry,string profile){
+ P blob,error;int hr=D3DCompile(source,(P)source.Length,null,Z,Z,entry,profile,0,0,out blob,out error);
+ if(error!=Z){string msg=Marshal.PtrToStringAnsi(Fn<Blob>(error,3)(error));Marshal.Release(error);if(hr<0)throw new Exception("Shader: "+msg);}
+ Check(hr);return blob;
  }
- P Buffer(int length,int flags,void* src){
- int* desc=stackalloc int[6];desc[0]=length;desc[1]=0;desc[2]=flags;desc[3]=0;desc[4]=0;desc[5]=0;
- var input=new Initial{data=(P)src};P buf;
- Check(Fn<Make>(dev,3)(dev,desc,src==null?null:&input,out buf));return Keep(buf);
+ public object Program(int kind,string source){
+ if(vertexShaders[kind]==Z){
+ P code=Compile(kind==0?Shaders.FlatVertex:kind==1?Shaders.SkinVertex:Shaders.SparkVertex,"VS","vs_4_0"),shader,layout,ptr=Fn<Blob>(code,3)(code),len=Fn<Blob>(code,4)(code);
+ try{
+ Check(Fn<Shader>(dev,12)(dev,ptr,len,Z,out shader));Keep(shader);
+ int n=kind==2?2:3;var name=Marshal.StringToHGlobalAnsi("TEXCOORD");
+ try{Input* inputs=stackalloc Input[3];for(int i=0;i<n;i++)inputs[i]=new Input{name=name,semantic=i,slot=0,kind=0,step=0,format=2,offset=i*16};Check(Fn<Layout>(dev,11)(dev,inputs,n,ptr,len,out layout));Keep(layout);}finally{Marshal.FreeHGlobal(name);}
+ vertexShaders[kind]=shader;layouts[kind]=layout;
+ }finally{Marshal.Release(code);}
  }
- P Texture(int width,int height,byte[] bytes,bool bc7=false){
- int* desc=stackalloc int[11];desc[0]=width;desc[1]=height;desc[2]=1;desc[3]=1;desc[4]=bc7?98:87;desc[5]=1;desc[6]=0;desc[7]=1;desc[8]=8;desc[9]=0;desc[10]=0;
- P tex,view;fixed(byte* data=bytes){
- var init=new Initial{data=(P)data,pitch=width*4,slice=0};
- Check(Fn<Make>(dev,5)(dev,desc,&init,out tex));}
- try{Check(Fn<View>(dev,7)(dev,tex,Z,out view));return Keep(view);}finally{Marshal.Release(tex);}
+ P blob=Compile(source,"PS","ps_4_0"),pixel;
+ try{Check(Fn<Shader>(dev,15)(dev,Fn<Blob>(blob,3)(blob),Fn<Blob>(blob,4)(blob),Z,out pixel));}finally{Marshal.Release(blob);}
+ return new Res{a=Keep(pixel),kind=kind};
  }
- delegate int Preferred(P factory,uint index,int preference,ref Guid iid,out P adapter);
+ P Buffer(int length,int flags,bool changes,void* src){
+ int* desc=stackalloc int[6];desc[0]=length;desc[1]=changes?0:1;desc[2]=flags;desc[3]=0;desc[4]=0;desc[5]=0;
+ var input=new Initial{data=(P)src};P buf;Check(Fn<Make>(dev,3)(dev,desc,src==null?null:&input,out buf));return Keep(buf);
+ }
+ public object Mesh(float[] vertices,int stride,int[] triangles,bool changes){
+ var r=new Res{stride=stride};fixed(float* v=vertices)r.a=Buffer(vertices.Length*4,1,changes,v);fixed(int* t=triangles)r.b=Buffer(triangles.Length*4,2,false,t);return r;
+ }
+ public object Texture(int wide,int high,Pixels kind,byte[] data){
+ int* desc=stackalloc int[11];desc[0]=wide;desc[1]=high;desc[2]=1;desc[3]=1;desc[4]=kind==Pixels.Mask?61:kind==Pixels.Pair?49:kind==Pixels.Packed?98:87;desc[5]=1;desc[6]=0;desc[7]=1;desc[8]=8;desc[9]=0;desc[10]=0;
+ P tex,view;fixed(byte* bytes=data){var init=new Initial{data=(P)bytes,pitch=wide*(kind==Pixels.Mask?1:kind==Pixels.Pair?2:4),slice=0};Check(Fn<Make>(dev,5)(dev,desc,&init,out tex));}
+ try{Check(Fn<View>(dev,7)(dev,tex,Z,out view));}finally{Marshal.Release(tex);}
+ return new Res{a=Keep(view)};
+ }
+ public void Drop(object resource){var r=(Res)resource;if(r.a!=Z&&resources.Remove(r.a))Marshal.Release(r.a);if(r.b!=Z&&resources.Remove(r.b))Marshal.Release(r.b);r.a=r.b=Z;}
+ public void Fill(object mesh,float[] vertices,int count){int* box=stackalloc int[6];box[0]=0;box[1]=0;box[2]=0;box[3]=count*4;box[4]=1;box[5]=1;fixed(float* src=vertices)update(ctx,((Res)mesh).a,0,box,src,0,0);}
+ public void Bones(float[] values){fixed(float* src=values)update(ctx,boneBuffer,0,null,src,0,0);}
+ public void Draw(object program,object mesh,int indices,float[] frame,object[] textures){
+ var p=(Res)program;var m=(Res)mesh;fixed(float* src=frame)update(ctx,frameBuffer,0,null,src,0,0);
+ setVertex(ctx,vertexShaders[p.kind],Z,0);setLayout(ctx,layouts[p.kind]);setPixel(ctx,p.a,Z,0);
+ P* views=stackalloc P[Shaders.Slots];for(int i=0;i<Shaders.Slots;i++)views[i]=i<textures.Length&&textures[i]!=null?((Res)textures[i]).a:Z;texture(ctx,0,Shaders.Slots,views);
+ int stride=m.stride,offset=0;vertex(ctx,0,1,ref m.a,ref stride,ref offset);index(ctx,m.b,42,0);draw(ctx,indices,0,0);
+ }
  static P PerformanceAdapter(){
- var iid=new Guid("c1b6694f-ff09-44a9-b03c-77900a0a1d17");
- var adapterId=new Guid("29038f61-3839-4626-91fd-086879011a05");
- P factory,adapter;
+ var iid=new Guid("c1b6694f-ff09-44a9-b03c-77900a0a1d17");var adapterId=new Guid("29038f61-3839-4626-91fd-086879011a05");P factory,adapter;
  if(CreateDXGIFactory1(ref iid,out factory)<0)return Z;
- try{return Fn<Preferred>(factory,29)(factory,0,2,ref adapterId,out adapter)>=0?adapter:Z;}
- finally{Marshal.Release(factory);}
+ try{return Fn<Preferred>(factory,29)(factory,0,2,ref adapterId,out adapter)>=0?adapter:Z;}finally{Marshal.Release(factory);}
  }
  void Init(bool fast){
- int feature;P selected=fast?PerformanceAdapter():Z;
- int result=D3D11CreateDevice(selected,selected==Z?1:0,Z,32,Z,0,7,out dev,out feature,out ctx);
+ int feature;P selected=fast?PerformanceAdapter():Z;int result=D3D11CreateDevice(selected,selected==Z?1:0,Z,32,Z,0,7,out dev,out feature,out ctx);
  if(selected!=Z)Marshal.Release(selected);
+ // Try the default adapter next, then Windows' software renderer.
  if(result<0&&selected!=Z)result=D3D11CreateDevice(Z,1,Z,32,Z,0,7,out dev,out feature,out ctx);
- Check(result);Keep(dev);Keep(ctx);
- packed=feature>=0xb000;
- // Two displays queue frames on this device, so allow for both.
- Guid dxgi=new Guid("77db970f-6276-48ba-ba28-070143b4392c");P link;
- if(Marshal.QueryInterface(dev,ref dxgi,out link)>=0){Fn<Latency>(link,12)(link,6);Marshal.Release(link);}
- Compile(false);Compile(true);
- constants=Buffer(values.Length*4,4,null);
- int* sm=stackalloc int[13];sm[0]=21;sm[1]=3;sm[2]=3;sm[3]=3;sm[4]=0;sm[5]=1;sm[6]=1;sm[7]=0;sm[8]=0;sm[9]=0;sm[10]=0;sm[11]=0;sm[12]=0;
- Check(Fn<MakeState>(dev,23)(dev,sm,out sampler));Keep(sampler);
- int* bl=stackalloc int[66];for(int i=0;i<66;i++)bl[i]=0;
- bl[2]=1;bl[3]=2;bl[4]=6;bl[5]=1;bl[6]=2;bl[7]=6;bl[8]=1;bl[9]=15;
- Check(Fn<MakeState>(dev,20)(dev,bl,out blend));Keep(blend);
- int* rs=stackalloc int[10];rs[0]=3;rs[1]=1;rs[2]=0;rs[3]=0;rs[4]=0;rs[5]=0;rs[6]=1;rs[7]=0;rs[8]=0;rs[9]=0;
- Check(Fn<MakeState>(dev,22)(dev,rs,out raster));Keep(raster);
- Fn<SetValue>(ctx,43)(ctx,raster);Fn<SetValue>(ctx,17)(ctx,layout);Fn<SetValue>(ctx,24)(ctx,(P)4);
- Fn<Sh>(ctx,11)(ctx,vs,Z,0);Fn<Sh>(ctx,9)(ctx,ps,Z,0);Fn<Bind>(ctx,10)(ctx,0,1,ref sampler);
- Fn<Bind>(ctx,7)(ctx,0,1,ref constants);Fn<State>(ctx,35)(ctx,blend,Z,uint.MaxValue);
- vertex=Fn<VBuffer>(ctx,18);index=Fn<IBuffer>(ctx,19);texture=Fn<Bind>(ctx,8);
- bindRT=Fn<RenderTarget>(ctx,33);clear=Fn<Clear>(ctx,50);update=Fn<Update>(ctx,48);draw=Fn<Draw>(ctx,12);port=Fn<VPort>(ctx,44);
- }
- delegate int Latency(P o,int frames);
- delegate int MakeState(P o,void* desc,out P result);
-
- sealed class Part{public P vb,ib,srv;public int count;public MobileScene.Layer layer;}
- List<Part> parts=new List<Part>();
- readonly MobileScene.Art art;
- float[] values=new float[12+512*4];
- static void Quad(float[] data,int start,double left,double top,double right,double bottom,double u=1,double v=1){
- for(int i=0;i<4;i++){
- int k=start+i*12;bool r=i>=2,b=i==1||i==2;
- data[k]=(float)(r?right:left);data[k+1]=(float)(b?bottom:top);data[k+2]=(float)(r?u:0);data[k+3]=(float)(b?v:0);
- }}
- Part Create(float[] v,int[] ix,P tex){
- var part=new Part{count=ix.Length,srv=tex};
- fixed(float* pv=v)part.vb=Buffer(v.Length*4,1,pv);
- fixed(int* pi=ix)part.ib=Buffer(ix.Length*4,2,pi);
- return part;
- }
- float[] petals=new float[54*4*12];Part flowers,tint;
- void Prepare(double scale){
- int[] quad={0,1,2,0,2,3};
- var views=new Dictionary<MobileTexture,P>();
- art.Decode((tex,data)=>{
- int shift=art.Shift(tex,scale),wide=tex.width>>shift,high=tex.height>>shift;
- var small=packed?tex.Compress(data,shift):null;
- views[tex]=small!=null?Texture(wide,high,small,true):Texture(wide,high,tex.Pixels(data,shift));
- });
- foreach(var l in art.layers){
- if(art.Skip(l))continue;
- var t=l.tex;int w=t.UsedWidth,h=t.UsedHeight;
- float[] v;int[] ix;
- if(l.rig!=null){v=l.rig.Vertices();ix=new int[l.rig.triangles.Count];l.rig.triangles.CopyTo(ix,0);}
- else{
- v=new float[48];ix=quad;
- double x=l.w*(t.left/(double)t.w-.5),y=l.h*(.5-t.top/(double)t.h);
- Quad(v,0,x,y,x+l.w*w/t.w,y-l.h*h/t.h,w/(double)t.width,h/(double)t.height);
- }
- var p=Create(v,ix,views[t]);p.layer=l;parts.Add(p);
- }
- if(!art.sakura)return;
- var rect=new float[48];Quad(rect,0,0,art.height,art.width,0);
- tint=Create(rect,quad,Texture(1,1,new byte[]{16,10,8,18}));
- var sprite=new byte[64*32*4];
- for(int y=0;y<32;y++)for(int x=0;x<64;x++){
- double dx=(x-31.5)/32,dy=(y-15.5)/16+dx*.19;
- int a=(int)(140*Math.Min(1,Math.Max(0,(1-dx*dx-Math.Abs(dy))*8)));
- int k=(64*y+x)*4;sprite[k]=(byte)(a*.81);sprite[k+1]=(byte)(a*.57);sprite[k+2]=(byte)a;sprite[k+3]=(byte)a;
- }
- int[] list=new int[54*6];for(int i=0;i<list.Length;i++)list[i]=i/6*4+quad[i%6];
- flowers=Create(petals,list,Texture(64,32,sprite));
- }
- void Paint(Part p,double x,double y,double angle,bool rig){
- float c=(float)Math.Cos(angle),s=(float)Math.Sin(angle);
- values[4]=c;values[5]=-s;values[6]=s;values[7]=c;
- values[8]=(float)(x-art.width*.5);values[9]=(float)(y-art.height*.5);values[10]=rig?1:0;
- fixed(float* src=values)update(ctx,constants,0,Z,src,0,0);
- int stride=48,offset=0;vertex(ctx,0,1,ref p.vb,ref stride,ref offset);
- index(ctx,p.ib,42,0);texture(ctx,0,1,ref p.srv);draw(ctx,p.count,0,0);
+ if(result<0)result=D3D11CreateDevice(Z,5,Z,32,Z,0,7,out dev,out feature,out ctx);
+ Check(result);Keep(dev);Keep(ctx);packed=feature>=0xb000;
+ // The displays queue frames on this device, so allow for several.
+ Guid dxgi=new Guid("77db970f-6276-48ba-ba28-070143b4392c");P link;if(Marshal.QueryInterface(dev,ref dxgi,out link)>=0){Fn<Latency>(link,12)(link,6);Marshal.Release(link);}
+ frameBuffer=Buffer(56*16,4,true,null);boneBuffer=Buffer(512*16,4,true,null);
+ P* pair=stackalloc P[2];int* sm=stackalloc int[13];
+ for(int i=0;i<2;i++){for(int k=0;k<13;k++)sm[k]=0;sm[0]=21;sm[1]=sm[2]=sm[3]=i==0?3:1;sm[5]=1;sm[6]=1;P sampler;Check(Fn<MakeState>(dev,23)(dev,sm,out sampler));pair[i]=Keep(sampler);}
+ Fn<Bind>(ctx,10)(ctx,0,2,pair);pair[0]=frameBuffer;pair[1]=boneBuffer;Fn<Bind>(ctx,7)(ctx,0,2,pair);Fn<Bind>(ctx,16)(ctx,0,1,pair);
+ // Premultiplied blending. Additive sprites write zero alpha.
+ P state;int* bl=stackalloc int[66];for(int i=0;i<66;i++)bl[i]=0;bl[2]=1;bl[3]=2;bl[4]=6;bl[5]=1;bl[6]=2;bl[7]=6;bl[8]=1;bl[9]=15;Check(Fn<MakeState>(dev,20)(dev,bl,out state));Keep(state);Fn<State>(ctx,35)(ctx,state,Z,uint.MaxValue);
+ int* rs=stackalloc int[10];rs[0]=3;rs[1]=1;rs[2]=0;rs[3]=0;rs[4]=0;rs[5]=0;rs[6]=1;rs[7]=0;rs[8]=0;rs[9]=0;Check(Fn<MakeState>(dev,22)(dev,rs,out state));Keep(state);Fn<SetValue>(ctx,43)(ctx,state);Fn<SetValue>(ctx,24)(ctx,(P)4);
+ vertex=Fn<VBuffer>(ctx,18);index=Fn<IBuffer>(ctx,19);texture=Fn<Bind>(ctx,8);setVertex=Fn<Sh>(ctx,11);setPixel=Fn<Sh>(ctx,9);setLayout=Fn<SetValue>(ctx,17);
+ bindRT=Fn<RenderTarget>(ctx,33);clear=Fn<Clear>(ctx,50);update=Fn<Update>(ctx,48);draw=Fn<DrawIndexed>(ctx,12);port=Fn<VPort>(ctx,44);
  }
  // The caller holds the gate.
- internal void Render(P rt,int width,int height,Stretch fit,double time){
- float* view=stackalloc float[6];view[0]=0;view[1]=0;view[2]=width;view[3]=height;view[4]=0;view[5]=1;port(ctx,1,view);
- float* black=stackalloc float[4];black[0]=0;black[1]=0;black[2]=0;black[3]=1;
- bindRT(ctx,1,ref rt,Z);clear(ctx,rt,black);
- double sx=width/art.width,sy=height/art.height;
- if(fit!=Stretch.Fill)sx=sy=fit==Stretch.Uniform?Math.Min(sx,sy):Math.Max(sx,sy);
- values[0]=(float)(2*sx/width);values[1]=(float)(2*sy/height);
- values[2]=(float)(2/art.width);values[3]=(float)(2/art.height);foreach(var p in parts){
- double x,y,a;var l=p.layer;
- art.Motion(l,time,out x,out y,out a);
- if(l.rig!=null)l.rig.Skin(time,values);
- Paint(p,x,y,a*Math.PI/180,l.rig!=null);
- }
- if(flowers!=null){
- Paint(tint,0,0,0,false);
- var rnd=new Random(29);
- for(int i=0;i<54;i++){
- double seed=rnd.NextDouble()*6.28,speed=.018+rnd.NextDouble()*.035;
- double x=(rnd.NextDouble()+time*speed)%1*4340-110;
- double y=art.height-((rnd.NextDouble()+time*speed*.39)%1*2460-80+68*Math.Sin(seed+time*.8));
- double size=.55+rnd.NextDouble()*1.4,scale=.19+.78*Math.Abs(Math.Sin(time*1.8+seed));
- double a=-(seed*60+(i%2==0?32:-41)*time+25*Math.Sin(.6*time+i))*Math.PI/180;
- double c=Math.Cos(a)*size,s=Math.Sin(a)*size;rnd.NextDouble();
- for(int j=0;j<4;j++){int k=i*48+j*12;double u=j>=2?1:0,v=j==1||j==2?1:0;
- petals[k]=(float)(x+(u-.5)*24*c+(v-.5)*12*scale*s);petals[k+1]=(float)(y+(u-.5)*24*s-(v-.5)*12*scale*c);
- petals[k+2]=(float)u;petals[k+3]=(float)v;}
- }
- fixed(float* src=petals)update(ctx,flowers.vb,0,Z,src,0,0);
- Paint(flowers,0,0,0,false);
- }
+ internal void Render(P rt,int width,int height,int fit,global::View view,double step){
+ float* area=stackalloc float[6];area[0]=0;area[1]=0;area[2]=width;area[3]=height;area[4]=0;area[5]=1;port(ctx,1,area);
+ float* black=stackalloc float[4];black[0]=0;black[1]=0;black[2]=0;black[3]=1;bindRT(ctx,1,ref rt,Z);clear(ctx,rt,black);
+ scene.Draw(view,width,height,fit,step);Backdrop();
  }
  internal void Unbind(){P none=Z;bindRT(ctx,1,ref none,Z);Fn<Empty>(ctx,111)(ctx);}
+ // The user's own background. It is read and compressed on a worker, then swapped in between frames.
+ readonly Package package;readonly double scale;string shown="";volatile bool loading;
+ void Backdrop(){
+ string want=package.look["newproperty4"];if(want==shown||loading)return;shown=want;
+ if(want.Length==0){scene.Background(0,0,Pixels.Color,null);return;}
+ loading=true;lock(active)users++;
+ ThreadPool.QueueUserWorkItem(delegate{
+ int w=0,h=0;byte[] data=null;try{data=Picture.Load(want,package.width,package.height,scale,packed,out w,out h);}catch(Exception){}
+ try{lock(gate)if(!dead)scene.Background(w,h,packed?Pixels.Packed:Pixels.Color,data);}catch(Exception){}
+ loading=false;Release();
+ });
+ }
  // Scale that fills the largest connected screen, so mixed displays can share one copy.
- static double Largest(MobileScene.Art art,System.Drawing.Rectangle area){
- double scale=Math.Max(area.Width/art.width,area.Height/art.height);
- foreach(var s in System.Windows.Forms.Screen.AllScreens)scale=Math.Max(scale,Math.Max(s.Bounds.Width/art.width,s.Bounds.Height/art.height));
- return scale;
+ static double Largest(Package art,System.Drawing.Rectangle area){
+ double scale=0;foreach(var s in System.Windows.Forms.Screen.AllScreens)scale=Math.Max(scale,Math.Max(s.Bounds.Width/art.width,s.Bounds.Height/art.height));
+ return Math.Max(scale,Math.Max(area.Width/art.width,area.Height/art.height));
  }
- public static Stage Acquire(MobileScene.Art art,System.Drawing.Rectangle area,bool fast){
- double scale=Largest(art,area);string key=art.key+"|"+fast+"|"+String.Join(",",art.layers.Select(l=>art.Shift(l.tex,scale)));
- Stage s;
- if(!active.TryGetValue(key,out s)||s.dead){
- s=new Stage(art,scale,fast){key=key};active[key]=s;
- }
+ public static Stage Acquire(Package art,System.Drawing.Rectangle area,bool fast){
+ double scale=Largest(art,area);string key=art.key+"|"+fast+"|"+Look.Text(scale);
+ lock(active){
+ Stage s;if(!active.TryGetValue(key,out s)||s.dead){s=new Stage(art,scale,fast){key=key};active[key]=s;}
  s.users++;return s;
- }
+ }}
  public volatile bool dead;
- Stage(MobileScene.Art source,double scale,bool fast){art=source;try{Init(fast);Prepare(scale);}catch{Free();throw;}}
+ Stage(Package art,double detail,bool fast){package=art;scale=detail;try{Init(fast);scene=new Scene(art,this,detail,packed);}catch{Free();throw;}}
  public void Release(){
+ lock(active){
  if(--users>0)return;
- Stage s;if(key!=null&&active.TryGetValue(key,out s)&&s==this)active.Remove(key);Free();
+ Stage s;if(key!=null&&active.TryGetValue(key,out s)&&s==this)active.Remove(key);dead=true;}
+ lock(gate)Free();
  }
  void Free(){for(int i=resources.Count-1;i>=0;i--)Marshal.Release(resources[i]);resources.Clear();}
 }
-// One display: a swap chain, its composition target and a paced render thread.
+// One window: a swap chain, its composition target and a paced render thread.
 sealed unsafe class Gpu:IDisposable {
  [DllImport("dxgi.dll")]static extern int CreateDXGIFactory1(ref Guid id,out P factory);
  [DllImport("dcomp.dll",PreserveSig=false)]static extern void DCompositionCreateDevice(P dxgi,ref Guid iid,out IDevice device);
@@ -243,7 +165,10 @@ sealed unsafe class Gpu:IDisposable {
  [DllImport("kernel32.dll")]static extern bool CloseHandle(P h);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern bool EnumDisplaySettings(string name,int mode,byte* data);
  static readonly P Z=P.Zero;
- Stage stage;P chain,rt;int width,height;Stage.Swap present;
+ delegate int ResizeBuffers(P o,int count,int width,int height,int format,int flags);
+ [DllImport("user32.dll")]static extern bool GetCursorPos(out System.Drawing.Point point);
+ [DllImport("user32.dll")]static extern bool ScreenToClient(P window,ref System.Drawing.Point point);
+ Stage stage;P chain,rt,window;int width,height;Stage.Swap present;readonly View view=new View();
  IDevice compositor;ITarget target;IVisual visual;
  void Init(P window){
  Guid factoryID=new Guid("50c83a1c-e072-4c48-87b0-3630fa36a6d0");P factory;
@@ -251,12 +176,30 @@ sealed unsafe class Gpu:IDisposable {
  try{int* desc=stackalloc int[12];desc[0]=width;desc[1]=height;desc[2]=87;desc[3]=0;desc[4]=1;desc[5]=0;desc[6]=32;desc[7]=3;desc[8]=0;desc[9]=3;desc[10]=3;desc[11]=0;
  Stage.Check(Stage.Fn<Stage.Chain>(factory,24)(factory,stage.dev,desc,Z,out chain));
  }finally{Marshal.Release(factory);}
- Guid texid=new Guid("6f15aaf2-d208-4e89-9ab4-489535d34f9c");P back;
- Stage.Check(Stage.Fn<Stage.GetBuffer>(chain,9)(chain,0,ref texid,out back));
- try{Stage.Check(Stage.Fn<Stage.View>(stage.dev,9)(stage.dev,back,Z,out rt));}finally{Marshal.Release(back);}
+ Target();
  present=Stage.Fn<Stage.Swap>(chain,8);
  var id=typeof(IDevice).GUID;DCompositionCreateDevice(Z,ref id,out compositor);
  compositor.CreateTargetForHwnd(window,true,out target);compositor.CreateVisual(out visual);visual.SetContent(chain);target.SetRoot(visual);compositor.Commit();
+ }
+ void Target(){
+ Guid texid=new Guid("6f15aaf2-d208-4e89-9ab4-489535d34f9c");P back;
+ Stage.Check(Stage.Fn<Stage.GetBuffer>(chain,9)(chain,0,ref texid,out back));
+ try{Stage.Check(Stage.Fn<Stage.View>(stage.dev,9)(stage.dev,back,Z,out rt));}finally{Marshal.Release(back);}
+ }
+ public void Resize(int w,int h){
+ if(w==width&&h==height||w<1||h<1)return;
+ lock(stage.gate){
+ stage.Unbind();if(rt!=Z)Marshal.Release(rt);rt=Z;
+ Stage.Check(Stage.Fn<ResizeBuffers>(chain,13)(chain,0,w,h,0,0));width=w;height=h;Target();
+ }
+ Touch();
+ }
+ // Draw again even while paused, for example after a setting changed.
+ public void Touch(){dirty=true;changed.Set();}
+ // Reads the cursor relative to this window. Only its position is used.
+ void Mouse(){
+ System.Drawing.Point p;view.mouseHere=GetCursorPos(out p)&&ScreenToClient(window,ref p)&&p.X>=0&&p.Y>=0&&p.X<width&&p.Y<height;
+ if(view.mouseHere){view.mouseX=p.X/(double)width;view.mouseY=p.Y/(double)height;}
  }
  int Show(int flags){lock(stage.gate)return present(chain,0,flags);}
  public static int Hertz(System.Drawing.Rectangle bounds){
@@ -265,20 +208,22 @@ sealed unsafe class Gpu:IDisposable {
  if(EnumDisplaySettings(display.DeviceName,-1,dm)){int hz=*(int*)(dm+184);if(hz>10&&hz<1000)return hz==59?60:hz;}
  return 60;
  }
- public volatile int hz;public volatile int rate;volatile Stretch mode;
+ public volatile int hz;public volatile int rate;volatile int mode;
  volatile bool stop,dirty;Thread worker;
  AutoResetEvent changed=new AutoResetEvent(false);
- public volatile string status="Starting";public volatile bool failed;
- public void Set(bool play,Stretch fit,int requested){
+ public volatile string status="Starting";public volatile bool failed;public volatile string problem="";
+ public void Set(bool play,Stretch shape,int requested){
+ int fit=shape==Stretch.Uniform?1:shape==Stretch.Fill?2:0;
  int n=play?Math.Min(hz,requested):0;
  if(mode==fit&&rate==n)return;
  if(mode!=fit){mode=fit;dirty=true;}rate=n;changed.Set();
  }
- public Gpu(P hwnd,MobileScene.Art art,System.Drawing.Rectangle area){
- width=area.Width;height=area.Height;hz=Hertz(area);mode=Stretch.UniformToFill;
+ public Gpu(P hwnd,Package art,System.Drawing.Rectangle area){
+ window=hwnd;
+ width=area.Width;height=area.Height;hz=Hertz(area);
  stage=Stage.Acquire(art,area,Vista.Rate>60);
  try{
- lock(stage.gate){Init(hwnd);stage.Render(rt,width,height,mode,0);Stage.Check(present(chain,0,0));}
+ lock(stage.gate){Init(hwnd);stage.Render(rt,width,height,mode,view,0);Stage.Check(present(chain,0,0));}
  worker=new Thread(Loop){IsBackground=true,Name="Drift GPU"};worker.Start();
  }catch{Dispose();throw;}
  }
@@ -297,15 +242,15 @@ sealed unsafe class Gpu:IDisposable {
  if(timer!=Z&&delay<0&&SetWaitableTimer(timer,ref delay,0,Z,Z,false))WaitForSingleObject(timer,120);
  else Thread.Sleep(1);continue;
  }
- if(fps!=0){time+=Math.Min(.1,now-last);last=now;deadline+=1.0/fps;if(deadline<now)deadline=now;}
+ double step=0;if(fps!=0){step=Math.Min(.1,now-last);time+=step;last=now;deadline+=1.0/fps;if(deadline<now)deadline=now;}
  dirty=false;int hr;
- lock(stage.gate){stage.Render(rt,width,height,mode,time);hr=present(chain,0,fps==0?0:8);}
+ Mouse();view.time=time;lock(stage.gate){stage.Render(rt,width,height,mode,view,step);hr=present(chain,0,fps==0?0:8);}
  if(hr==unchecked((int)0x887a000a)&&fps>0&&timer!=Z){for(int retry=0;retry<5&&clock.Elapsed.TotalSeconds+.001<deadline;retry++){long delay=-8500;if(!SetWaitableTimer(timer,ref delay,0,Z,Z,false))break;WaitForSingleObject(timer,10);hr=Show(8);if(hr!=unchecked((int)0x887a000a))break;}}if(hr==0)submitted++;else if(hr!=unchecked((int)0x887a000a))Stage.Check(hr);
  if(fps>0&&now-begin>=2){
  status=(submitted/(now-begin)).ToString("0.0") + "/"+fps;submitted=0;begin=now;
  }
  }
- }catch(Exception e){status="Error "+e.HResult.ToString("X");failed=stage.dead=true;}
+ }catch(Exception e){status="Error "+e.HResult.ToString("X");problem=e.Message;failed=stage.dead=true;}
  finally{if(timer!=Z)CloseHandle(timer);}
  }
  public void Dispose(){
