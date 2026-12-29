@@ -1,0 +1,271 @@
+using System;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Interop;
+using System.Windows.Threading;
+using System.Runtime.InteropServices;
+using System.Collections.Generic;
+using F=System.Windows.Forms;
+using D=System.Drawing;
+using System.Reflection;
+using System.Windows.Markup;
+using System.Linq;
+using System.Threading;
+using Path=System.IO.Path;
+
+class Vista:FrameworkElement {
+ public static string[] names={"Moonrise","Apricot dusk","Polar tide"};
+ public static string[] palettes={"10102E 514691 E5A2BC FFF5DB 674C8C 3F356F 242049 10112F","3B3058 DD6674 FFCA85 FFE7A9 B55663 813E5B 472C4E 201C36","071632 127286 8CFFCB CCFFF3 33828F 215275 163853 081E37"};
+ public Brush[] c;
+ DispatcherTimer tick=new DispatcherTimer();
+ double t;
+ public Vista(int n){
+ c=palettes[n].Split(' ').Select(x=>(Brush)new SolidColorBrush((Color)ColorConverter.ConvertFromString("#"+x))).ToArray();
+ tick.Interval=TimeSpan.FromMilliseconds(50);tick.Tick+=delegate{t+=.05;InvalidateVisual();};
+ }
+ public void Run(bool on){tick.IsEnabled=on;}
+ protected override void OnRender(DrawingContext d){
+ double w=ActualWidth,h=ActualHeight;if(w*h==0)return;
+ Func<int,Color> col=i=>((SolidColorBrush)c[i]).Color;
+ var sky=new LinearGradientBrush(col(0),col(2),90);sky.GradientStops.Add(new GradientStop(col(1),.43));
+ d.DrawRectangle(sky,null,new Rect(0,0,w,h));
+ var rand=new Random(71);
+ for(int i=0;i<115;i++){
+ double x=rand.NextDouble(),y=rand.NextDouble()*.54,r=h*(.00065+.0011*rand.NextDouble());
+ d.PushOpacity(.52+.43*Math.Sin(t*1.5+i));d.DrawEllipse(c[3],null,new Point(w*x,h*y),r,r);d.Pop();}
+ double s=Math.Min(w,h),mx=w*.66,my=h*(.355+.018*Math.Sin(t*.28));
+ var glow=new RadialGradientBrush(col(3),Color.FromArgb(0,col(3).R,col(3).G,col(3).B));
+ d.PushOpacity(.43);d.DrawEllipse(glow,null,new Point(mx,my),s*.32,s*.32);d.Pop();
+ d.DrawEllipse(c[3],null,new Point(mx,my),s*.093,s*.093);
+ for(int j=0;j<4;j++){
+ var g=new StreamGeometry();
+ using(var a=g.Open()){
+ a.BeginFigure(new Point(0,h),true,true);
+ for(int i=0;i<=200;i++){
+ double x=i/200.0,z=x*10+4*j+t*(.022+.009*j);
+ double y=.54+.118*j+.085*Math.Sin(z)+.037*Math.Sin(2.6*z+2)+.015*Math.Sin(z*6)+.006*Math.Sin(z*19);
+ a.LineTo(new Point(x*w,y*h),true,false);}
+ a.LineTo(new Point(w,h),true,false);}
+ d.DrawGeometry(c[4+j],null,g);}
+ for(int i=0;i<32;i++){
+ double x=(rand.NextDouble()+t*.009)%1,y=.7+.25*rand.NextDouble()+.05*Math.Sin(t*.55+i);
+ d.PushOpacity(.45+.44*Math.Sin(t+i));d.DrawEllipse(c[3],null,new Point(x*w,y*h),s*.002,s*.002);d.Pop();}
+ }
+}
+class Player:Grid,IDisposable{
+ Vista scene; MediaElement movie; Image image; D.Image gif; DispatcherTimer timer;int frame,count;byte[] delays;
+ public bool failed,playing; public string key;
+ public Player(string id,Action<Player,string> error){
+ key=id;ClipToBounds=true;Background=Brushes.Black;
+ int n=Array.IndexOf(Vista.names,id);
+ if(n>=0){scene=new Vista(n);Children.Add(scene);return;}
+ if(!File.Exists(id))throw new IOException("File missing. Open it again from its new location.");
+ string ext=Path.GetExtension(id).ToLowerInvariant();
+ if(new[]{".png",".jpg",".jpeg",".bmp",".gif",".tif",".tiff"}.Contains(ext)){
+ image=new Image();Children.Add(image);
+ if(ext==".gif"){
+ gif=D.Image.FromFile(id);
+ count=gif.GetFrameCount(D.Imaging.FrameDimension.Time);
+ if(count>1){try{delays=gif.GetPropertyItem(0x5100).Value;}catch{}
+ timer=new DispatcherTimer();timer.Tick+=delegate{Next();};}
+ Next();
+ }else{
+ var b=new BitmapImage();b.BeginInit();b.CacheOption=BitmapCacheOption.OnLoad;b.UriSource=new Uri(id);b.EndInit();image.Source=b;}
+ }else{
+ movie=new MediaElement{LoadedBehavior=MediaState.Manual,UnloadedBehavior=MediaState.Manual,IsMuted=true};
+ movie.MediaEnded+=delegate{movie.Position=TimeSpan.Zero;if(playing)movie.Play();};
+ movie.MediaFailed+=(o,e)=>{failed=true;error(this,"Windows couldn't play this file. Try an H.264 MP4.");};
+ Children.Add(movie);movie.Source=new Uri(id);
+ }}
+ void Next(){
+ if(timer!=null){gif.SelectActiveFrame(D.Imaging.FrameDimension.Time,frame);int ms=delays==null||delays.Length<frame*4+4?100:BitConverter.ToInt32(delays,frame*4)*10;timer.Interval=TimeSpan.FromMilliseconds(Math.Max(20,ms));frame=(frame+1)%count;}
+ using(var b=new D.Bitmap(gif)){
+ var data=b.LockBits(new D.Rectangle(0,0,b.Width,b.Height),D.Imaging.ImageLockMode.ReadOnly,D.Imaging.PixelFormat.Format32bppPArgb);
+ try{image.Source=BitmapSource.Create(b.Width,b.Height,96,96,PixelFormats.Pbgra32,null,data.Scan0,data.Stride*b.Height,data.Stride);}finally{b.UnlockBits(data);}}
+ }
+ public void Update(bool on,bool mute,Stretch mode){
+ if(image!=null)image.Stretch=mode;
+ if(movie!=null){movie.Stretch=mode;movie.IsMuted=mute;if(on!=playing){if(on)movie.Play();else movie.Pause();}}
+ if(scene!=null)scene.Run(on);if(timer!=null)timer.IsEnabled=on;playing=on;
+ }
+ public void Dispose(){Update(false,true,Stretch.Uniform);if(movie!=null)movie.Close();if(gif!=null)gif.Dispose();}
+}
+class Desktop:IDisposable{
+ const string u="user32.dll";
+ [DllImport(u)]static extern IntPtr FindWindow(string cls,string title);
+ [DllImport(u)]static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
+ [DllImport(u)]static extern IntPtr SendMessageTimeout(IntPtr h,uint msg,IntPtr w,IntPtr l,uint flags,uint ms,out IntPtr result);
+ [DllImport(u)]static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int height,int flags);
+ [DllImport(u)]static extern bool ScreenToClient(IntPtr h,ref D.Point pt);
+ [DllImport(u)]static extern IntPtr GetForegroundWindow();
+ [DllImport(u)]static extern bool GetWindowRect(IntPtr h,out RECT rect);
+ [DllImport(u)]static extern int GetClassName(IntPtr h,System.Text.StringBuilder s,int n);
+ [DllImport(u)]static extern bool IsWindow(IntPtr h);
+ [DllImport(u)]static extern bool IsWindowVisible(IntPtr h);
+ [DllImport(u)]static extern IntPtr GetWindow(IntPtr h,int cmd);
+ static bool Above(IntPtr top,IntPtr bottom){
+ for(int i=0;i<128&&top!=Z;i++){top=GetWindow(top,2);if(top==bottom)return true;}
+ return false;
+ }
+ public string Layer{get{return icons==Z?"WorkerW":"Windows 11";}}
+ public bool CheckLayer(){
+ if(host.IsDisposed||!IsWindowVisible(host.Handle))return false;
+ if(icons==Z)return true;
+ var bg=FindWindowEx(parent,Z,"WorkerW",null);
+ if(bg!=Z&&!Above(host.Handle,bg))SetWindowPos(bg,(IntPtr)1,0,0,0,0,0x13);
+ if(!Above(icons,host.Handle)||(bg!=Z&&!Above(host.Handle,bg)))
+ SetWindowPos(host.Handle,icons,0,0,0,0,0x13);
+ return Above(icons,host.Handle)&&(bg==Z||Above(host.Handle,bg));
+ } [DllImport(u)]static extern int GetWindowLong(IntPtr h,int i);
+ [DllImport(u)]static extern int SetWindowLong(IntPtr h,int i,int v);
+ [DllImport(u)]static extern bool EnumWindows(Callback cb,IntPtr data);
+ delegate bool Callback(IntPtr h,IntPtr data);
+ struct RECT{public int l,t,r,b;}
+ static IntPtr Z=IntPtr.Zero;
+ public static bool Full(){
+ var h=GetForegroundWindow();var name=new System.Text.StringBuilder(128);GetClassName(h,name,128);
+ if(new[]{"WorkerW","Progman","Shell_TrayWnd"}.Contains(name.ToString()))return false;
+ RECT r;var s=F.Screen.PrimaryScreen.Bounds;
+ return GetWindowRect(h,out r)&&r.l<=s.Left&&r.t<=s.Top&&r.r>=s.Right&&r.b>=s.Bottom;
+ }
+ public Player player;HwndSource host;IntPtr parent,icons;D.Rectangle bounds;
+ public bool Valid{get{return !host.IsDisposed&&IsWindow(parent)&&IsWindow(host.Handle)&&bounds==F.Screen.PrimaryScreen.Bounds;}}
+ public Desktop(Player p,IntPtr test){
+ player=p;parent=test;
+ if(test==Z){
+ var prog=FindWindow("Progman",null);IntPtr result;
+ if(prog!=Z){
+ SendMessageTimeout(prog,0x052c,(IntPtr)13,Z,2,1000,out result);
+ SendMessageTimeout(prog,0x052c,(IntPtr)13,(IntPtr)1,2,1000,out result);
+ icons=FindWindowEx(prog,Z,"SHELLDLL_DefView",null);
+ if(icons!=Z&&((GetWindowLong(prog,-20)&0x200000)!=0||FindWindowEx(prog,Z,"WorkerW",null)!=Z))parent=prog;
+ else{
+ icons=Z;
+ EnumWindows(delegate(IntPtr h,IntPtr data){
+ if(FindWindowEx(h,Z,"SHELLDLL_DefView",null)!=Z)parent=FindWindowEx(Z,h,"WorkerW",null);
+ return parent==Z;},Z);
+ if(parent==Z){icons=FindWindowEx(prog,Z,"SHELLDLL_DefView",null);if(icons!=Z)parent=prog;}
+ }}}
+ if(parent==Z)throw new Exception("Desktop unavailable. Show desktop icons and try again.");
+ bounds=test==Z?F.Screen.PrimaryScreen.Bounds:new D.Rectangle(0,0,480,270);
+ var pos=bounds.Location;if(test==Z)ScreenToClient(parent,ref pos);
+ var opt=new HwndSourceParameters("Drift wallpaper",bounds.Width,bounds.Height){ParentWindow=parent,WindowStyle=0x46000000,UsesPerPixelTransparency=icons!=Z,ExtendedWindowStyle=0x08000020,PositionX=pos.X,PositionY=pos.Y};
+ host=new HwndSource(opt);
+ try{
+ host.RootVisual=p;
+ if(!SetWindowPos(host.Handle,icons,pos.X,pos.Y,bounds.Width,bounds.Height,0x50))throw new Exception("Could not attach to desktop."); if(!CheckLayer())throw new Exception("Windows hid the wallpaper layer. Try enabling desktop icons.");
+ }catch{host.Dispose();throw;}
+ }
+ public void Dispose(){player.Dispose();if(!host.IsDisposed)host.Dispose();}
+}
+class Drift{
+ Window win;Grid preview;Player sample;Desktop live;F.NotifyIcon tray;bool paused,exit;int mode;
+ List<string> recent=new List<string>();
+ string file=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DriftWallpaper","recent.txt");
+ T UI<T>(string name){return (T)win.FindName(name);}
+ Button B(string name){return UI<Button>(name);}
+ bool On(string name){return UI<CheckBox>(name).IsChecked==true;}
+ void Say(string text){UI<TextBlock>("status").Text=text;}
+ void Fail(Player p,string msg){if(live!=null&&live.player==p)Stop();if(p==sample)B("apply").IsEnabled=false;Say(msg);}
+ void Library(){
+ var list=UI<StackPanel>("library");list.Children.Clear();
+ foreach(string id in Vista.names.Concat(recent)){
+ string item=id;int n=Array.IndexOf(Vista.names,item);
+ var b=new Button{Margin=new Thickness(0,0,0,8),Padding=new Thickness(10),ToolTip=item};
+ var row=new StackPanel{Orientation=Orientation.Horizontal,Width=170};
+ if(n>=0)row.Children.Add(new Vista(n){Width=58,Height=39,ClipToBounds=true});
+ else row.Children.Add(new TextBlock{Text=Path.GetExtension(id).TrimStart('.').ToUpperInvariant(),Width=48,Foreground=Brushes.Aquamarine,FontSize=11,VerticalAlignment=VerticalAlignment.Center});
+ row.Children.Add(new TextBlock{Text=Path.GetFileNameWithoutExtension(id),Width=102,Margin=new Thickness(9,0,0,0),TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center});
+ b.Content=row;b.Click+=delegate{Select(item);};list.Children.Add(b);
+ }}
+ void Select(string id){
+ try{
+ var p=new Player(id,Fail);preview.Children.Clear();if(sample!=null)sample.Dispose();sample=p;preview.Children.Add(p);
+ UI<TextBlock>("title").Text=Path.GetFileNameWithoutExtension(id);
+ UI<TextBlock>("detail").Text=Array.IndexOf(Vista.names,id)>=0?"Animated scene   /   Drift originals":id;
+ B("apply").IsEnabled=true;
+ if(live==null)paused=false;
+ Say(live==null?"Preview only. Choose Set wallpaper to start.":"On desktop · "+Path.GetFileNameWithoutExtension(live.player.key));
+ Refresh();
+ }catch(Exception e){Say(e.Message);}
+ }
+ void Open(string id){
+ Select(id);if(sample==null||sample.key!=id)return;
+ recent.Remove(id);recent.Insert(0,id);recent=recent.Take(15).ToList();Library();
+ try{Directory.CreateDirectory(Path.GetDirectoryName(file));File.WriteAllLines(file,recent);}catch{Say("Could not save recent files.");}
+ }
+ void Apply(){
+ Player p=null;
+ try{
+ p=new Player(sample.key,Fail);var next=new Desktop(p,IntPtr.Zero);
+ if(live!=null)live.Dispose();live=next;paused=false;
+ Say("Attached ("+live.Layer+") · "+Path.GetFileNameWithoutExtension(p.key)+"    Close to keep playing in the tray.");Refresh();
+ }catch(Exception e){if(p!=null&&(live==null||live.player!=p))p.Dispose();Say(e.Message);}
+ }
+ void Stop(){if(live!=null){live.Dispose();live=null;}paused=false;Say("Desktop restored. Preview only.");Refresh();}
+ void Refresh(){
+ bool power=On("battery")&&F.SystemInformation.PowerStatus.PowerLineStatus==F.PowerLineStatus.Offline;
+ bool game=On("games")&&Desktop.Full();
+ bool play=!paused&&!power&&!game;
+ var stretch=new[]{Stretch.UniformToFill,Stretch.Uniform,Stretch.Fill}[mode];
+ if(live!=null)live.player.Update(play,On("mute"),stretch);
+ if(sample!=null)sample.Update(play&&win.IsVisible&&win.WindowState!=WindowState.Minimized,live!=null||On("mute"),stretch);
+ B("pause").Content=paused?"Resume":"Pause";B("stop").IsEnabled=live!=null;
+ B("fit").Content=new[]{"Fill","Fit","Stretch"}[mode];
+ win.Title="Drift   /   "+(power?"Paused on battery":game?"Paused for full screen":paused?"Paused":live==null?"Preview":"Live wallpaper");
+ }
+ void Show(){win.Show();win.WindowState=WindowState.Normal;win.Activate();Refresh();}
+ void Quit(){exit=true;win.Close();Application.Current.Shutdown();}
+ void Start(){
+ using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("ui"))win=(Window)XamlReader.Load(stream);
+ preview=UI<Grid>("preview");
+ try{recent=File.ReadAllLines(file).Where(File.Exists).Take(15).ToList();}catch{}
+ Library();
+ B("add").Click+=delegate{
+ var dlg=new Microsoft.Win32.OpenFileDialog{Filter="Videos and images|*.mp4;*.m4v;*.wmv;*.mov;*.avi;*.webm;*.mkv;*.gif;*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff|All files|*.*"};
+ if(dlg.ShowDialog(win)==true)Open(dlg.FileName);};
+ win.Drop+=(o,e)=>{var files=e.Data.GetData(DataFormats.FileDrop) as string[];if(files!=null&&files.Length>0)Open(files[0]);};
+ B("apply").Click+=delegate{Apply();};B("stop").Click+=delegate{Stop();};
+ B("pause").Click+=delegate{paused=!paused;Refresh();};
+ B("fit").Click+=delegate{mode=(mode+1)%3;Refresh();};
+ B("quit").Click+=delegate{Quit();};
+ foreach(string s in new[]{"mute","battery","games"})UI<CheckBox>(s).Click+=delegate{Refresh();};
+ tray=new F.NotifyIcon{Icon=D.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location),Text="Drift wallpapers",Visible=true};
+ var menu=new F.ContextMenuStrip();menu.Items.Add("Open Drift",null,delegate{Show();});
+ menu.Items.Add("Pause / resume",null,delegate{paused=!paused;Refresh();});
+ menu.Items.Add("Restore desktop",null,delegate{Stop();Show();});
+ menu.Items.Add("Quit Drift",null,delegate{Quit();});tray.ContextMenuStrip=menu;tray.DoubleClick+=delegate{Show();};
+ win.Closing+=(o,e)=>{if(!exit&&live!=null){e.Cancel=true;win.Hide();Refresh();return;}
+ tray.Dispose();if(live!=null)live.Dispose();if(sample!=null)sample.Dispose();};
+ win.Show();Select(Vista.names[0]);
+ var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
+ timer.Tick+=delegate{if(wake.WaitOne(0))Show();if(live!=null&&!live.Valid){string id=live.player.key;Stop();Select(id);if(sample.key==id)Apply();Show();}else if(live!=null&&!live.CheckLayer())Say("Wallpaper hidden by Explorer. Try Set wallpaper again.");Refresh();};timer.Start();
+ }
+ static EventWaitHandle wake;
+ [STAThread]static void Main(string[] args){
+ bool test=args.Length>0&&args[0]=="--test";
+ try{
+ var app=new Application();var d=new Drift();
+ if(test){d.Test();return;}
+ bool first;wake=new EventWaitHandle(false,EventResetMode.AutoReset,"Local\\DriftWallpaper_v11",out first);
+ if(!first){wake.Set();return;}
+ d.Start();app.Run();
+ }catch(Exception e){if(test)File.WriteAllText("work/test.txt",e.ToString());else MessageBox.Show(e.Message,"Drift");}
+ }
+ void Test(){
+ using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("ui"))win=(Window)XamlReader.Load(stream);
+ preview=UI<Grid>("preview");Library();win.Show();Select(Vista.names[1]);win.UpdateLayout();
+ var bmp=new RenderTargetBitmap((int)win.ActualWidth,(int)win.ActualHeight,96,96,PixelFormats.Pbgra32);bmp.Render(win);
+ var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bmp));using(var f=File.Create("work/test.png"))enc.Save(f);
+ Select(Path.GetFullPath("work/test.png"));
+ using(var host=new Desktop(new Player(Vista.names[2],Fail),new WindowInteropHelper(win).Handle)){
+ host.player.Update(true,true,Stretch.Fill);host.player.Update(false,true,Stretch.Fill);
+ File.WriteAllText("work/test.txt","Loaded "+sample.key+" child "+host.player.ActualWidth+" x "+host.player.ActualHeight);}
+ sample.Dispose();win.Close();
+ }
+}
+
+
