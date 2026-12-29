@@ -20,13 +20,32 @@ class Vista:FrameworkElement {
  public static string[] names={"Moonrise","Apricot dusk","Polar tide"};
  public static string[] palettes={"10102E 514691 E5A2BC FFF5DB 674C8C 3F356F 242049 10112F","3B3058 DD6674 FFCA85 FFE7A9 B55663 813E5B 472C4E 201C36","071632 127286 8CFFCB CCFFF3 33828F 215275 163853 081E37"};
  public Brush[] c;
- DispatcherTimer tick=new DispatcherTimer();
+ DispatcherTimer tick=new DispatcherTimer(DispatcherPriority.Background);
  double t;
  public Vista(int n){
  c=palettes[n].Split(' ').Select(x=>(Brush)new SolidColorBrush((Color)ColorConverter.ConvertFromString("#"+x))).ToArray();
- tick.Interval=TimeSpan.FromMilliseconds(50);tick.Tick+=delegate{t+=.05;InvalidateVisual();};
+ tick.Interval=TimeSpan.FromMilliseconds(100);tick.Tick+=delegate{t+=tick.Interval.TotalSeconds;InvalidateVisual();};
  }
- public void Run(bool on){tick.IsEnabled=on;}
+ public bool Animating{get{return running||tick.IsEnabled;}} public static int Rate=10;
+ bool running;TimeSpan last=TimeSpan.MinValue;
+ void DrawFrame(object sender,EventArgs e){
+ var now=((RenderingEventArgs)e).RenderingTime;
+ if(last!=TimeSpan.MinValue){
+ double elapsed=(now-last).TotalSeconds;
+ if(elapsed>=0&&elapsed+.0006<1.0/Rate)return;
+ t+=Math.Max(0,Math.Min(.2,elapsed));
+ }
+ last=now;InvalidateVisual();
+ }
+ public void Run(bool on){
+ if(!on){tick.Stop();if(running)CompositionTarget.Rendering-=DrawFrame;running=false;last=TimeSpan.MinValue;return;}
+ if(Rate<=30){
+ if(running){CompositionTarget.Rendering-=DrawFrame;running=false;}
+ var interval=TimeSpan.FromMilliseconds(1000.0/Rate);
+ if(tick.Interval!=interval)tick.Interval=interval;if(!tick.IsEnabled)tick.Start();
+ }else if(!running){tick.Stop();last=TimeSpan.MinValue;CompositionTarget.Rendering+=DrawFrame;running=true;}
+ }
+
  protected override void OnRender(DrawingContext d){
  double w=ActualWidth,h=ActualHeight;if(w*h==0)return;
  Func<int,Color> col=i=>((SolidColorBrush)c[i]).Color;
@@ -56,21 +75,21 @@ class Vista:FrameworkElement {
  }
 }
 class Player:Grid,IDisposable{
- Vista scene; MediaElement movie; Image image; D.Image gif; DispatcherTimer timer;int frame,count;byte[] delays;
+ public Gpu gpu; public MobileScene mobile; public bool Video{get{return movie!=null;}} Vista scene; MediaElement movie; Image image; D.Image gif; DispatcherTimer timer;int frame,count;byte[] delays;
  public bool failed,playing; public string key;
  public Player(string id,Action<Player,string> error){
  key=id;ClipToBounds=true;Background=Brushes.Black;
  int n=Array.IndexOf(Vista.names,id);
  if(n>=0){scene=new Vista(n);Children.Add(scene);return;}
  if(!File.Exists(id))throw new IOException("File missing. Open it again from its new location.");
- string ext=Path.GetExtension(id).ToLowerInvariant();
+ string ext=Path.GetExtension(id).ToLowerInvariant(); if(ext==".mpkg"){mobile=new MobileScene(id);Children.Add(mobile);return;}
  if(new[]{".png",".jpg",".jpeg",".bmp",".gif",".tif",".tiff"}.Contains(ext)){
  image=new Image();Children.Add(image);
  if(ext==".gif"){
  gif=D.Image.FromFile(id);
  count=gif.GetFrameCount(D.Imaging.FrameDimension.Time);
  if(count>1){try{delays=gif.GetPropertyItem(0x5100).Value;}catch{}
- timer=new DispatcherTimer();timer.Tick+=delegate{Next();};}
+ timer=new DispatcherTimer(DispatcherPriority.Background);timer.Tick+=delegate{Next();};}
  Next();
  }else{
  var b=new BitmapImage();b.BeginInit();b.CacheOption=BitmapCacheOption.OnLoad;b.UriSource=new Uri(id);b.EndInit();image.Source=b;}
@@ -86,8 +105,14 @@ class Player:Grid,IDisposable{
  var data=b.LockBits(new D.Rectangle(0,0,b.Width,b.Height),D.Imaging.ImageLockMode.ReadOnly,D.Imaging.PixelFormat.Format32bppPArgb);
  try{image.Source=BitmapSource.Create(b.Width,b.Height,96,96,PixelFormats.Pbgra32,null,data.Scan0,data.Stride*b.Height,data.Stride);}finally{b.UnlockBits(data);}}
  }
+ public void HoldFrames(){if(gpu!=null)return;if(mobile!=null)mobile.Run(false,mobile.fit,Vista.Rate);
+ if(scene!=null)scene.Run(false);
+ if(timer!=null)timer.Stop();
+ // Leave the media pipeline running so video audio stays continuous.
+ }
+ public bool FrameTimerActive{get{return gpu!=null?gpu.rate>0:mobile!=null?mobile.Active:scene!=null?scene.Animating:timer!=null&&timer.IsEnabled;}}
  public void Update(bool on,bool mute,Stretch mode){
- if(image!=null)image.Stretch=mode;
+ if(gpu!=null){gpu.Set(on,mode,Vista.Rate);playing=on;return;}if(mobile!=null)mobile.Run(on,mode,Vista.Rate);if(image!=null)image.Stretch=mode;
  if(movie!=null){movie.Stretch=mode;movie.IsMuted=mute;if(on!=playing){if(on)movie.Play();else movie.Pause();}}
  if(scene!=null)scene.Run(on);if(timer!=null)timer.IsEnabled=on;playing=on;
  }
@@ -125,15 +150,48 @@ class Desktop:IDisposable{
  delegate bool Callback(IntPtr h,IntPtr data);
  struct RECT{public int l,t,r,b;}
  static IntPtr Z=IntPtr.Zero;
- public static bool Full(){
+ [DllImport(u)]static extern IntPtr WindowFromPoint(D.Point pt);
+ [DllImport(u)]static extern IntPtr GetAncestor(IntPtr h,int flag);
+ [DllImport(u)]static extern IntPtr GetDC(IntPtr h);
+ [DllImport(u)]static extern int ReleaseDC(IntPtr h,IntPtr dc);
+ [DllImport("gdi32.dll")]static extern uint GetPixel(IntPtr dc,int x,int y);
+ // Only probe exposed shell areas on built-in scenes. Keep counts, never pixel data.
+ public int Verify(){
+ int n=Array.IndexOf(Vista.names,player.key);if(n<0)return -2;
+ var colors=Vista.palettes[n].Split(' ');
+ Color a=(Color)ColorConverter.ConvertFromString("#"+colors[0]),b=(Color)ColorConverter.ConvertFromString("#"+colors[1]);
+ int count=0,match=0;
+ IntPtr dc=GetDC(Z);if(dc==Z)return -1;
+ try{
+ for(int i=0;i<24&&count<8;i++){
+ int x=bounds.Left+bounds.Width*(i%2==0?92-i:8+i)/100;
+ int y=bounds.Top+bounds.Height*(4+(i*7)%18)/100;
+ var root=GetAncestor(WindowFromPoint(new D.Point(x,y)),2);
+ var name=new System.Text.StringBuilder(80);GetClassName(root,name,80);
+ if(name.ToString()!="Progman"&&name.ToString()!="WorkerW")continue;
+ uint pix=GetPixel(dc,x,y);if(pix==uint.MaxValue)continue;
+ double k=(y-bounds.Top)/(.43*bounds.Height);
+ if(Math.Abs((pix&255)-(a.R+(b.R-a.R)*k))<18&&Math.Abs(((pix>>8)&255)-(a.G+(b.G-a.G)*k))<18&&Math.Abs(((pix>>16)&255)-(a.B+(b.B-a.B)*k))<18)match++;
+ count++;
+ }
+ }finally{ReleaseDC(Z,dc);}
+ return count<3?-1:match*2>count?1:0;
+ }
+
+ public string Speed(){
+ var name=F.Screen.FromRectangle(bounds).DeviceName.Replace(@"\\.\DISPLAY","D");
+ if(player.gpu==null)return name+" "+(gpuError==null?"media":"compatibility mode");
+ player.gpu.hz=Gpu.Hertz(bounds);return name+" "+player.gpu.status;
+ }
+ public bool Full(){
  var h=GetForegroundWindow();var name=new System.Text.StringBuilder(128);GetClassName(h,name,128);
  if(new[]{"WorkerW","Progman","Shell_TrayWnd"}.Contains(name.ToString()))return false;
- RECT r;var s=F.Screen.PrimaryScreen.Bounds;
+ RECT r;var s=bounds;foreach(var screen in F.Screen.AllScreens)if(screen.Bounds==bounds)s=screen.WorkingArea;
  return GetWindowRect(h,out r)&&r.l<=s.Left&&r.t<=s.Top&&r.r>=s.Right&&r.b>=s.Bottom;
  }
- public Player player;HwndSource host;IntPtr parent,icons;D.Rectangle bounds;
- public bool Valid{get{return !host.IsDisposed&&IsWindow(parent)&&IsWindow(host.Handle)&&bounds==F.Screen.PrimaryScreen.Bounds;}}
- public Desktop(Player p,IntPtr test){
+ public string gpuError; Composition composition; public Player player;HwndSource host;IntPtr parent,icons;D.Rectangle bounds;
+ public bool Valid{get{return !host.IsDisposed&&IsWindow(parent)&&IsWindow(host.Handle);}}
+ public Desktop(Player p,IntPtr test,D.Rectangle area){
  player=p;parent=test;
  if(test==Z){
  var prog=FindWindow("Progman",null);IntPtr result;
@@ -150,82 +208,208 @@ class Desktop:IDisposable{
  if(parent==Z){icons=FindWindowEx(prog,Z,"SHELLDLL_DefView",null);if(icons!=Z)parent=prog;}
  }}}
  if(parent==Z)throw new Exception("Desktop unavailable. Show desktop icons and try again.");
- bounds=test==Z?F.Screen.PrimaryScreen.Bounds:new D.Rectangle(0,0,480,270);
+ bounds=area;
  var pos=bounds.Location;if(test==Z)ScreenToClient(parent,ref pos);
- var opt=new HwndSourceParameters("Drift wallpaper",bounds.Width,bounds.Height){ParentWindow=parent,WindowStyle=0x46000000,UsesPerPixelTransparency=icons!=Z,ExtendedWindowStyle=0x08000020,PositionX=pos.X,PositionY=pos.Y};
+ var opt=new HwndSourceParameters("Drift wallpaper",bounds.Width,bounds.Height){ParentWindow=parent,WindowStyle=0x46000000,ExtendedWindowStyle=0x08200020,PositionX=pos.X,PositionY=pos.Y};
  host=new HwndSource(opt);
  try{
- host.RootVisual=p;
- if(!SetWindowPos(host.Handle,icons,pos.X,pos.Y,bounds.Width,bounds.Height,0x50))throw new Exception("Could not attach to desktop."); if(!CheckLayer())throw new Exception("Windows hid the wallpaper layer. Try enabling desktop icons.");
- }catch{host.Dispose();throw;}
+  if(p.mobile!=null){
+ try{p.gpu=new Gpu(host.Handle,p.mobile.art,bounds);}
+ catch(Exception e){if(test!=Z)throw;gpuError=e.Message;}
  }
- public void Dispose(){player.Dispose();if(!host.IsDisposed)host.Dispose();}
+ if(p.gpu==null)composition=new Composition(host.Handle,p,bounds);
+ if(!SetWindowPos(host.Handle,icons,pos.X,pos.Y,bounds.Width,bounds.Height,0x50))throw new Exception("Could not attach to desktop."); if(!CheckLayer())throw new Exception("Windows hid the wallpaper layer. Try enabling desktop icons.");
+ }catch{if(p.gpu!=null){p.gpu.Dispose();p.gpu=null;}if(composition!=null)composition.Dispose();host.Dispose();throw;}
+ }
+ public void Dispose(){player.Dispose();if(player.gpu!=null)player.gpu.Dispose();if(composition!=null)composition.Dispose();if(!host.IsDisposed)host.Dispose();}
 }
 class Drift{
- Window win;Grid preview;Player sample;Desktop live;F.NotifyIcon tray;bool paused,exit;int mode;
+ Window win;Grid preview;Player sample;Displays live;F.NotifyIcon tray;bool paused,exit;int mode;
  List<string> recent=new List<string>();
  string file=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DriftWallpaper","recent.txt");
  T UI<T>(string name){return (T)win.FindName(name);}
  Button B(string name){return UI<Button>(name);}
  bool On(string name){return UI<CheckBox>(name).IsChecked==true;}
  void Say(string text){UI<TextBlock>("status").Text=text;}
- void Fail(Player p,string msg){if(live!=null&&live.player==p)Stop();if(p==sample)B("apply").IsEnabled=false;Say(msg);}
+ void Fail(Player p,string msg){if(live!=null&&live.items.Any(d=>d.player==p))Stop();if(p==sample)B("apply").IsEnabled=false;Say(msg);}
  void Library(){
  var list=UI<StackPanel>("library");list.Children.Clear();
- foreach(string id in Vista.names.Concat(recent)){
+ foreach(string id in (File.Exists(Sakura)?new[]{Sakura}:new string[0]).Concat(workshop.Keys.OrderBy(NameOf)).Concat(Vista.names).Concat(recent).Distinct(StringComparer.OrdinalIgnoreCase)){
  string item=id;int n=Array.IndexOf(Vista.names,item);
  var b=new Button{Margin=new Thickness(0,0,0,8),Padding=new Thickness(10),ToolTip=item};
  var row=new StackPanel{Orientation=Orientation.Horizontal,Width=170};
  if(n>=0)row.Children.Add(new Vista(n){Width=58,Height=39,ClipToBounds=true});
  else row.Children.Add(new TextBlock{Text=Path.GetExtension(id).TrimStart('.').ToUpperInvariant(),Width=48,Foreground=Brushes.Aquamarine,FontSize=11,VerticalAlignment=VerticalAlignment.Center});
- row.Children.Add(new TextBlock{Text=Path.GetFileNameWithoutExtension(id),Width=102,Margin=new Thickness(9,0,0,0),TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center});
+ row.Children.Add(new TextBlock{Text=NameOf(id),Width=102,Margin=new Thickness(9,0,0,0),TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center});
  b.Content=row;b.Click+=delegate{Select(item);};list.Children.Add(b);
  }}
  void Select(string id){
  try{
  var p=new Player(id,Fail);preview.Children.Clear();if(sample!=null)sample.Dispose();sample=p;preview.Children.Add(p);
- UI<TextBlock>("title").Text=Path.GetFileNameWithoutExtension(id);
- UI<TextBlock>("detail").Text=Array.IndexOf(Vista.names,id)>=0?"Animated scene   /   Drift originals":id;
+ UI<TextBlock>("title").Text=NameOf(id);
+ UI<TextBlock>("detail").Text=id==Sakura?"Mobile scene   /   熠烛   ·   Art by 是扶苏吖":Array.IndexOf(Vista.names,id)>=0?"Animated scene   /   Drift originals":id;
  B("apply").IsEnabled=true;
  if(live==null)paused=false;
- Say(live==null?"Preview only. Choose Set wallpaper to start.":"On desktop · "+Path.GetFileNameWithoutExtension(live.player.key));
+ Say(live==null?"Preview only. Choose Set wallpaper to start.":live.Label+" active · Choose Set wallpaper to apply this preview.");
  Refresh();
- }catch(Exception e){Say(e.Message);}
+ }catch(Exception e){Say(e.Message+" (0x"+e.HResult.ToString("X8")+")");}
+ }
+  Dictionary<string,string> workshop=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+ static string Sakura=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads","红鸾樱落.mpkg"); string NameOf(string id){if(Path.GetFileName(id)=="红鸾樱落.mpkg")return "Red Warbler";return workshop.ContainsKey(id)?workshop[id]:Path.GetFileNameWithoutExtension(id);}
+ void Scan(){
+ int skipped=0;workshop.Clear();
+ try{
+ foreach(string root in Workshop.Roots())foreach(string item in Directory.GetDirectories(root)){
+ try{var p=Workshop.Read(Path.Combine(item,"project.json"));workshop[p.file]=p.title;}
+ catch(Exception){skipped++;}
+ }
+ Library();
+ if(workshop.Count==0)MessageBox.Show(win,"No compatible videos found in your Steam libraries.\n\nA collection saves links. To download a Video wallpaper, install Wallpaper Engine through Steam and subscribe to the item. Wait for Steam to finish, then scan again.\n\nYou can also open a local MP4 or drop a project.json into Drift. Desktop Scene, Web and Application projects are unsupported. Open mobile .mpkg files directly.\n\nSkipped projects: "+skipped,"Steam Workshop");
+ else Say("Found "+workshop.Count+" videos in Library. Skipped "+skipped+" other projects. Choose a title to preview.");
+ }catch(Exception e){Say("Could not scan Steam. "+e.Message);}
  }
  void Open(string id){
+ try{
+ if(Directory.Exists(id))id=Path.Combine(id,"project.json");
+ if(Path.GetFileName(id).Equals("project.json",StringComparison.OrdinalIgnoreCase)){
+ var p=Workshop.Read(id);id=p.file;workshop[id]=p.title;
+ }else if(!id.EndsWith(".mpkg",StringComparison.OrdinalIgnoreCase)&&!Workshop.extensions.Contains(Path.GetExtension(id).ToLowerInvariant())){
+ Say("Drop a local video, image, or Video project folder. Steam links and scene.pkg files cannot play directly.");return;}
+ }catch(Exception e){Say(e.Message);return;}
+
  Select(id);if(sample==null||sample.key!=id)return;
  recent.Remove(id);recent.Insert(0,id);recent=recent.Take(15).ToList();Library();
  try{Directory.CreateDirectory(Path.GetDirectoryName(file));File.WriteAllLines(file,recent);}catch{Say("Could not save recent files.");}
  }
- void Apply(){
- Player p=null;
+ // A wildcard applies to every display, including newly connected ones.
+ // Specific monitor assignments override the wildcard. Span uses one virtual rectangle.
+ sealed class Displays:IDisposable{
+ public static F.Screen[] Screens(){return F.Screen.AllScreens.OrderByDescending(s=>s.Primary).ThenBy(s=>s.DeviceName).ToArray();}
+ public static string Signature(){return String.Join("|",Screens().Select(s=>s.DeviceName+s.Bounds.ToString()));}
+ public readonly Dictionary<string,string> plan;public readonly List<Desktop> items=new List<Desktop>();
+ public Displays(Dictionary<string,string> assignments,Action<Player,string> fail){
+ plan=assignments;
  try{
- p=new Player(sample.key,Fail);var next=new Desktop(p,IntPtr.Zero);
- if(live!=null)live.Dispose();live=next;paused=false;
- Say("Attached ("+live.Layer+") · "+Path.GetFileNameWithoutExtension(p.key)+"    Close to keep playing in the tray.");Refresh();
- }catch(Exception e){if(p!=null&&(live==null||live.player!=p))p.Dispose();Say(e.Message);}
+ var all=Screens();
+ if(plan.ContainsKey("span"))Add(plan["span"],all.Select(s=>s.Bounds).Aggregate(D.Rectangle.Union),fail);
+ else foreach(var s in all){
+ string key;if(plan.TryGetValue(s.DeviceName,out key)||plan.TryGetValue("*",out key))Add(key,s.Bounds,fail);
  }
+ }catch{Dispose();throw;}
+ }
+ void Add(string key,D.Rectangle bounds,Action<Player,string> fail){
+ var p=new Player(key,fail);
+ try{items.Add(new Desktop(p,IntPtr.Zero,bounds));}catch{p.Dispose();throw;}
+ }
+ public string Label{get{return plan.ContainsKey("span")?"Spanning "+Screens().Length+" displays":items.Count==0?"Waiting for display":items.Count+" display"+(items.Count==1?"":"s");}}
+ public void Dispose(){foreach(var d in items)d.Dispose();}
+ }
+ string signature;string[] ids;int checks;
+ void Options(){
+ var box=UI<ComboBox>("target");var all=Displays.Screens();
+ string previous=box.SelectedIndex<0?"*":ids[box.SelectedIndex];
+ ids=new[]{"*","span"}.Concat(all.Select(s=>s.DeviceName)).ToArray();
+ box.Items.Clear();box.Items.Add("Duplicate on all ("+all.Length+")");box.Items.Add("Span across all");
+ foreach(var s in all)box.Items.Add(s.DeviceName.Replace(@"\\.\DISPLAY","Display ")+"  ·  "+s.Bounds.Width+" × "+s.Bounds.Height+(s.Primary?"  Main":""));
+ box.SelectedIndex=Math.Max(0,Array.IndexOf(ids,previous));signature=Displays.Signature();
+ }
+ void Apply(){
+ string target=ids[UI<ComboBox>("target").SelectedIndex];
+ var plan=new Dictionary<string,string>();
+ if(target!="*"&&target!="span"&&live!=null&&!live.plan.ContainsKey("span"))plan=new Dictionary<string,string>(live.plan);
+ plan[target]=sample.key;
+ Install(plan);paused=false;Refresh();
+ }
+ void Install(Dictionary<string,string> plan){
+ try{
+ var next=new Displays(plan,Fail);var previous=live;live=next;
+ if(previous!=null)previous.Dispose();
+ checks=8;Say(live.Label+"  ·  Close to keep playing in the tray.");
+ }catch(Exception e){Say(e.Message+" (0x"+e.HResult.ToString("X8")+")");}
+ }
+ void VerifyScreens(){
+ if(live==null||checks<=0||live.items.Count==0)return;
+ int verified=0,waiting=0,missing=0;
+ foreach(var d in live.items){
+ int v=d.Verify();if(v==1)verified++;else if(v==-1)waiting++;else if(v==0)missing++;
+ }
+ if(verified+waiting+missing==0){checks=0;return;}
+ --checks;
+ Say(live.Label+"  ·  "+verified+" scene"+(verified==1?"":"s")+" verified"+(waiting>0?"  ·  "+waiting+" covered":"")+(missing>0?"  ·  "+missing+" unverified":""));
+ if(missing+waiting==0)checks=0;
+ }
+
  void Stop(){if(live!=null){live.Dispose();live=null;}paused=false;Say("Desktop restored. Preview only.");Refresh();}
- void Refresh(){
- bool power=On("battery")&&F.SystemInformation.PowerStatus.PowerLineStatus==F.PowerLineStatus.Offline;
- bool game=On("games")&&Desktop.Full();
- bool play=!paused&&!power&&!game;
+ void Refresh(){if(moving)return;
+ Vista.Rate=new[]{10,15,30,60,120}[UI<ComboBox>("rate").SelectedIndex];bool power=On("battery")&&F.SystemInformation.PowerStatus.PowerLineStatus==F.PowerLineStatus.Offline;
+ bool play=!paused&&!power,game=false;
  var stretch=new[]{Stretch.UniformToFill,Stretch.Uniform,Stretch.Fill}[mode];
- if(live!=null)live.player.Update(play,On("mute"),stretch);
- if(sample!=null)sample.Update(play&&win.IsVisible&&win.WindowState!=WindowState.Minimized,live!=null||On("mute"),stretch);
+ if(live!=null){
+ bool audio=false;game=live.items.Count>0;
+ foreach(var d in live.items){
+ bool covered=On("games")&&d.Full();game&=covered;
+ bool active=play&&!covered;
+ d.player.Update(active,On("mute")||audio,stretch);
+ if(active&&d.player.Video)audio=true;
+ }}
+ if(sample!=null)sample.Update(play&&(live==null||!live.items.Any(d=>d.player.key==sample.key))&&win.IsVisible&&win.WindowState!=WindowState.Minimized,live!=null||On("mute"),stretch);
  B("pause").Content=paused?"Resume":"Pause";B("stop").IsEnabled=live!=null;
  B("fit").Content=new[]{"Fill","Fit","Stretch"}[mode];
- win.Title="Drift   /   "+(power?"Paused on battery":game?"Paused for full screen":paused?"Paused":live==null?"Preview":"Live wallpaper");
+ win.Title="Drift 1.7   /   "+(power?"Paused on battery":game?"Desktop covered":paused?"Paused":live==null?"Preview":"Live wallpaper")+usage;if(live!=null&&live.items.Any(d=>d.player.mobile!=null))win.Title+="   /   Submitted FPS   "+String.Join("   ·   ",live.items.Select(d=>d.Speed()));
  }
  void Show(){win.Show();win.WindowState=WindowState.Normal;win.Activate();Refresh();}
  void Quit(){exit=true;win.Close();Application.Current.Shutdown();}
+  readonly System.Diagnostics.Process proc=System.Diagnostics.Process.GetCurrentProcess();
+ readonly System.Diagnostics.Stopwatch clock=System.Diagnostics.Stopwatch.StartNew();
+ double lastCPU;string usage="";
+ void Measure(){
+ if(clock.Elapsed.TotalSeconds<4)return;
+ double cpu=proc.TotalProcessorTime.TotalSeconds;
+ usage=String.Format("   /   CPU {0:F2}%",100*(cpu-lastCPU)/(clock.Elapsed.TotalSeconds*Environment.ProcessorCount));
+ lastCPU=cpu;clock.Restart();
+ }
+ // During the native move/resize loop, avoid competing with Windows for UI-thread time.
+ bool moving;
+ void WatchMove(){
+ var source=(HwndSource)PresentationSource.FromVisual(win);
+ source.AddHook(MoveHook);
+ }
+ IntPtr MoveHook(IntPtr hwnd,int msg,IntPtr wParam,IntPtr lParam,ref bool handled){
+ if(msg==0x0231 && !moving){ // WM_ENTERSIZEMOVE
+ moving=true;
+ if(sample!=null)sample.HoldFrames();
+ if(live!=null)foreach(var desktop in live.items)desktop.player.HoldFrames();
+ }else if(msg==0x0232 && moving){ // WM_EXITSIZEMOVE
+ moving=false;
+ win.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(delegate{
+ if(!moving&&win.IsLoaded)Refresh();
+ }));
+ }
+ return IntPtr.Zero;
+ }
+
+ void Poll(){if(moving)return;
+ Measure();if(wake.WaitOne(0))Show();
+ bool changed=signature!=Displays.Signature();
+ if(changed)Options();
+ if(live!=null){
+ if(changed||live.items.Any(d=>!d.Valid))Install(live.plan);
+ else if(live.items.Any(d=>!d.CheckLayer()))Say("Desktop layer hidden. Try Set wallpaper again.");
+ else VerifyScreens();
+ }
+ Refresh();
+ }
  void Start(){
  using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("ui"))win=(Window)XamlReader.Load(stream);
- preview=UI<Grid>("preview");
+ preview=UI<Grid>("preview");Options();
  try{recent=File.ReadAllLines(file).Where(File.Exists).Take(15).ToList();}catch{}
  Library();
- B("add").Click+=delegate{
- var dlg=new Microsoft.Win32.OpenFileDialog{Filter="Videos and images|*.mp4;*.m4v;*.wmv;*.mov;*.avi;*.webm;*.mkv;*.gif;*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff|All files|*.*"};
+  UI<ComboBox>("rate").SelectionChanged+=delegate{
+ bool switchAdapter=(Vista.Rate>60)!=(UI<ComboBox>("rate").SelectedIndex==4);
+ Refresh();
+ if(switchAdapter&&live!=null&&live.items.Any(d=>d.player.mobile!=null)){Install(live.plan);Refresh();}
+ }; B("scan").Click+=delegate{Scan();}; B("add").Click+=delegate{
+ var dlg=new Microsoft.Win32.OpenFileDialog{Filter="Media, mobile scene or Workshop video|project.json;*.mpkg;*.mp4;*.m4v;*.wmv;*.mov;*.avi;*.webm;*.mkv;*.gif;*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff|All files|*.*"};
  if(dlg.ShowDialog(win)==true)Open(dlg.FileName);};
  win.Drop+=(o,e)=>{var files=e.Data.GetData(DataFormats.FileDrop) as string[];if(files!=null&&files.Length>0)Open(files[0]);};
  B("apply").Click+=delegate{Apply();};B("stop").Click+=delegate{Stop();};
@@ -240,32 +424,67 @@ class Drift{
  menu.Items.Add("Quit Drift",null,delegate{Quit();});tray.ContextMenuStrip=menu;tray.DoubleClick+=delegate{Show();};
  win.Closing+=(o,e)=>{if(!exit&&live!=null){e.Cancel=true;win.Hide();Refresh();return;}
  tray.Dispose();if(live!=null)live.Dispose();if(sample!=null)sample.Dispose();};
- win.Show();Select(Vista.names[0]);
+ win.Show();WatchMove();Select(Vista.names[0]);if(File.Exists(Sakura)){UI<ComboBox>("rate").SelectedIndex=F.SystemInformation.PowerStatus.PowerLineStatus==F.PowerLineStatus.Offline?2:4;Select(Sakura);}
  var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
- timer.Tick+=delegate{if(wake.WaitOne(0))Show();if(live!=null&&!live.Valid){string id=live.player.key;Stop();Select(id);if(sample.key==id)Apply();Show();}else if(live!=null&&!live.CheckLayer())Say("Wallpaper hidden by Explorer. Try Set wallpaper again.");Refresh();};timer.Start();
- }
+ timer.Tick+=delegate{Poll();};timer.Start(); }
  static EventWaitHandle wake;
  [STAThread]static void Main(string[] args){
  bool test=args.Length>0&&args[0]=="--test";
  try{
  var app=new Application();var d=new Drift();
  if(test){d.Test();return;}
- bool first;wake=new EventWaitHandle(false,EventResetMode.AutoReset,"Local\\DriftWallpaper_v11",out first);
+ bool first;wake=new EventWaitHandle(false,EventResetMode.AutoReset,"Local\\DriftWallpaper_v17",out first);
  if(!first){wake.Set();return;}
  d.Start();app.Run();
  }catch(Exception e){if(test)File.WriteAllText("work/test.txt",e.ToString());else MessageBox.Show(e.Message,"Drift");}
  }
  void Test(){
  using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("ui"))win=(Window)XamlReader.Load(stream);
- preview=UI<Grid>("preview");Library();win.Show();Select(Vista.names[1]);win.UpdateLayout();
+ preview=UI<Grid>("preview");Options();Library();win.Show();WatchMove();Select(Vista.names[1]);win.UpdateLayout();
+ bool handled=false;
+ foreach(int rate in new[]{0,4}){
+ UI<ComboBox>("rate").SelectedIndex=rate;Refresh();
+ if(!sample.FrameTimerActive)throw new Exception("Animation did not start");
+ MoveHook(IntPtr.Zero,0x231,IntPtr.Zero,IntPtr.Zero,ref handled);
+ Poll();Refresh();
+ if(sample.FrameTimerActive)throw new Exception("Animation still running during drag");
+ MoveHook(IntPtr.Zero,0x232,IntPtr.Zero,IntPtr.Zero,ref handled);
+ win.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle,new Action(delegate{}));
+ if(!sample.FrameTimerActive)throw new Exception("Animation did not resume");
+ }
+ paused=true;Refresh();MoveHook(IntPtr.Zero,0x231,IntPtr.Zero,IntPtr.Zero,ref handled);
+ MoveHook(IntPtr.Zero,0x232,IntPtr.Zero,IntPtr.Zero,ref handled);
+ win.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle,new Action(delegate{}));
+ if(sample.FrameTimerActive)throw new Exception("Manual pause lost");
+ paused=false;UI<ComboBox>("rate").SelectedIndex=0;Refresh();
  var bmp=new RenderTargetBitmap((int)win.ActualWidth,(int)win.ActualHeight,96,96,PixelFormats.Pbgra32);bmp.Render(win);
  var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bmp));using(var f=File.Create("work/test.png"))enc.Save(f);
  Select(Path.GetFullPath("work/test.png"));
- using(var host=new Desktop(new Player(Vista.names[2],Fail),new WindowInteropHelper(win).Handle)){
+ using(var host=new Desktop(new Player(Vista.names[2],Fail),new WindowInteropHelper(win).Handle,new D.Rectangle(0,0,480,270))){
  host.player.Update(true,true,Stretch.Fill);host.player.Update(false,true,Stretch.Fill);
- File.WriteAllText("work/test.txt","Loaded "+sample.key+" child "+host.player.ActualWidth+" x "+host.player.ActualHeight);}
+ File.WriteAllText("work/test.txt",Displays.Signature()+" drag checks passed, loaded "+sample.key+" child "+host.player.ActualWidth+" x "+host.player.ActualHeight);}
+  if(File.Exists(Sakura)){
+ Select(Sakura);win.UpdateLayout();
+ if(sample.key!=Sakura||!sample.FrameTimerActive)throw new Exception("Package did not load");
+ using(var second=new Desktop(new Player(Sakura,Fail),new WindowInteropHelper(win).Handle,new D.Rectangle(0,0,480,270))){
+ second.player.Update(true,true,Stretch.UniformToFill);
+ second.player.Update(false,true,Stretch.UniformToFill);if(second.player.FrameTimerActive)throw new Exception("Move hold failed");
+ second.player.Update(true,true,Stretch.UniformToFill);
+ if(!second.player.FrameTimerActive)throw new Exception("Resume failed");
+ }
+ File.AppendAllText("work/test.txt"," mobile scene ready");
+ }
  sample.Dispose();win.Close();
  }
 }
+
+
+
+
+
+
+
+
+
 
 

@@ -4,9 +4,27 @@ A portable animated wallpaper player for Windows 11 x64, built with C# and WPF.
 
 ## Run
 
-Build the app using the steps below, then open `outputs\Drift-1.1.exe`. Choose one of three animated scenes or drop a local video, GIF or image onto the window. Click **Set wallpaper**. Close the window to keep playing in the tray. Use **Restore desktop** to remove the wallpaper, or **Quit** to exit.
+Build the app using the steps below, then open `outputs\Drift-1.7.exe`. Choose one of three animated scenes or drop a local video, GIF or image onto the window. Click **Set wallpaper**. Close the window to keep playing in the tray. Use **Restore desktop** to remove the wallpaper, or **Quit** to exit.
 
-Drift targets the primary screen. Video format support depends on Windows codecs. Start with an H.264 MP4. Steam Workshop projects are unsupported. Recent file paths stay in the local app data folder.
+Video format support depends on Windows codecs. Start with an H.264 MP4. Click **Scan Steam Workshop** to find downloaded Wallpaper Engine Video projects. You can also drop the project folder or project.json onto Drift. The scan reads local Steam library metadata only. It does not subscribe, download or copy files. Unsubscribing can remove the video. Scene, Web and Application projects require Wallpaper Engine. Recent file paths stay in the local app data folder.
+
+## Mobile scenes
+
+Open a local .mpkg file from a trusted creator. Drift 1.7 recognizes the Red Warbler mobile export named 红鸾樱落.mpkg in the current user's Downloads folder and preselects it if present. Keep that file in place. The artwork is separate from the executable and source archive.
+
+This experimental renderer targets PKGM0018, LZ4-compressed ETC2 RGBA8 textures and planar MDLV0019 meshes with MDLA0005 tracks. It reads data only. No project scripts or shaders are executed. Red Warbler uses adjusted layer offsets, a simplified set of layers and replacement particles. Audio response, original shader effects, editable project properties, desktop .pkg files and general compatibility are unsupported. Other projects may render incorrectly or fail to open. Red Warbler starts with a 120 fps desktop target when plugged in and 30 fps when launched on battery. The 120 setting requests the high-performance graphics adapter. Changing to a lower setting selects the default adapter. Each screen has a separate rendering thread capped to the selected target or display refresh, whichever is lower. A 59 Hz mode is treated as 60. The title shows successful DXGI frame submissions per second and the target for each active mobile scene. The compositor can drop frames after submission. This is not a measure of physical panel scanout. The mobile preview and fallback path are limited to 30 fps. The original bone animation is interpolated from its 30 fps keys.
+
+Red Warbler by 熠烛, original art by 是扶苏吖. Creator page https://www.bilibili.com/video/BV1TE421j7hn/
+
+## Display menu
+
+Choose a mode and click **Set wallpaper** to apply it.
+
+- **Duplicate on all** starts a separate player on each active screen. Each copy fits its own monitor. Copies may drift if one pauses. Only one video can play audio at a time.
+- **Span across all** draws one scene across the bounding rectangle of the extended desktop. Match the monitor positions in Windows Display settings for best results. Parts of that rectangle may be off-screen when heights differ.
+- **Display 1, Display 2, …** sets only the named monitor. Repeat for each screen to use different scenes. Switching from span ends the shared scene. **Restore desktop** clears all screens.
+
+The app checks for display changes while running. Layout and playback selections last until you quit. If another version is active, quit it from the tray before launching this build.
 
 ## Build
 
@@ -18,7 +36,13 @@ Use Windows PowerShell with .NET Framework 4.8 installed. Run the following from
 
 The executable is written to outputs. No package downloads are required.
 
-## Desktop compatibility
+## Performance and verification
 
-Version 1.1 uses a transparent WPF child window on Windows 11 raised desktops and checks the stacking order against the Explorer icon and wallpaper layers. The classic layout uses WorkerW. This integration depends on undocumented Explorer behavior and may change with Windows updates. The attachment check cannot guarantee that the compositor displays every frame.
+While moving or resizing the control window, Drift holds built-in scene and GIF frames and defers display checks. Video playback continues. Windows controls window movement independently of the wallpaper frame rate. Eco targets 10 fps. Choose 15, 30, 60 or 120 fps for smoother built-in scenes. Actual frame rates depend on Windows, display refresh and rendering load. It does not change the frame rate of imported media. The preview pauses while the same file is running on the desktop. The title shows approximate process CPU use across all logical processors, excluding GPU and compositor costs. Auto-pause checks the foreground window against each display independently. In span mode a single foreground window must cover the whole canvas.
+
+Drift 1.7 uses Direct3D 11 and DirectComposition for mobile scenes, with WPF for the preview and fallback. The app compiles its own fixed shaders locally. It does not run imported shader code. It runs without elevation and leaves the saved Windows wallpaper intact. For built-in scenes the app compares a few exposed desktop pixels to the expected sky gradient after applying the scene. It stores no screenshots. This test checks color only, not motion. The integration depends on undocumented Explorer behavior.
+
+
+
+
 
