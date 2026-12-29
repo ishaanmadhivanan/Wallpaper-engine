@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Collections.Generic;
 using System.Linq;
@@ -14,7 +14,7 @@ class Workshop {
  public static readonly string[] extensions={".mp4",".webm",".wmv",".m4v",".avi",".mov",".mkv",".gif",".jpeg",".jpg",".png",".bmp",".tif",".tiff"};
  public static Workshop Read(string json){
  if(!File.Exists(json)||new FileInfo(json).Length>4194304)throw new IOException("Choose a downloaded project.json or its video file.");
- Workshop p;
+ Workshop p=null;
  using(var stream=File.OpenRead(json))p=(Workshop)new DataContractJsonSerializer(typeof(Workshop)).ReadObject(stream);
  if(p==null||!String.Equals(p.type,"video",StringComparison.OrdinalIgnoreCase))
  throw new IOException("Drift imports Video projects only. Scene, Web and Application projects need Wallpaper Engine.");
@@ -39,5 +39,3 @@ class Workshop {
  return paths.Select(s=>Path.Combine(s,"steamapps","workshop","content","431960")).Where(Directory.Exists);
  }
 }
-
-

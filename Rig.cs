@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Text;
 using System.Windows;
@@ -42,7 +42,7 @@ sealed class Rig{
  for(int j=0;j<n;j++){
  p=start+80*j;points[j]=new Point(F(p),F(p+4));
  for(int b=0;b<4;b++){int k=4*j+b;weights[k]=F(p+56+b*4);indices[k]=I(p+40+b*4);if(weights[k]>0&&(uint)indices[k]>=bones)throw new InvalidDataException("Bone index");}
- uv.Add(new Point((F(p+72)*tex.w-tex.left)/tex.image.PixelWidth,(F(p+76)*tex.h-tex.top)/tex.image.PixelHeight));
+ uv.Add(new Point((F(p+72)*tex.w-tex.left)/tex.width,(F(p+76)*tex.h-tex.top)/tex.height));
  }
  uv.Freeze();triangles.Freeze();
  }
@@ -85,5 +85,3 @@ return mats;} public float[] Vertices(){
  return new Point3DCollection(vertices);
  }
 }
-
-

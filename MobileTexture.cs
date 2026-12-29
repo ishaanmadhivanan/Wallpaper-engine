@@ -1,30 +1,31 @@
-using System;
+﻿using System;
 using System.IO;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
+using System.Threading;
+using System.Threading.Tasks;
 
 sealed class MobileTexture {
- public BitmapSource image; public int left,top,w,h;
  static int I(byte[] a,int n){return BitConverter.ToInt32(a,n);}
  static int Length(byte[] src,ref int p,int n){
  if(n==15){int b;do{b=src[p++];n=checked(n+b);}while(b==255);}
  return n;
  }
- static byte[] Expand(byte[] src,int size){
+ // Writes the encoded blocks into a shared buffer that may be larger than this texture.
+ static void Expand(byte[] src,byte[] dst,int size){
  if(I(src,83)!=src.Length-87)throw new InvalidDataException("Unexpected mipmap layout");
- byte[] dst=new byte[size];int p=87,q=0;
- if(I(src,75)==0){Buffer.BlockCopy(src,p,dst,0,size);return dst;}
+ int p=87,q=0;
+ if(I(src,75)==0){if(src.Length-87<size)throw new InvalidDataException("Incomplete texture");Buffer.BlockCopy(src,p,dst,0,size);return;}
  while(p<src.Length){
  int code=src[p++],lit=Length(src,ref p,code>>4);
+ if(lit>size-q)throw new InvalidDataException("Texture overflow");
  Buffer.BlockCopy(src,p,dst,q,lit);q+=lit;p+=lit;
  if(p==src.Length)break;
  int back=src[p++]|src[p++]<<8;
  if(back==0||back>q)throw new InvalidDataException("Bad texture offset");
  int end=checked(q+4+Length(src,ref p,code&15));
+ if(end>size)throw new InvalidDataException("Texture overflow");
  while(q<end){dst[q]=dst[q-back];q++;}
  }
  if(q!=size)throw new InvalidDataException("Incomplete texture");
- return dst;
  }
  static int[] modifiers={2,8,5,17,9,29,13,42,18,60,24,80,33,106,47,183};
  static int[] distances={3,6,11,16,23,32,41,64};
@@ -67,21 +68,66 @@ sealed class MobileTexture {
  else{first=((d&1)==0?x:y)<2;int code=first?d>>5:d>>2&7;add=modifiers[code*2+(selector&1)]*(selector<2?1:-1);}
  dst[dest]=Pixel((first?r:R)+add,(first?u:U)+add,(first?v:V)+add,opacity);
  }}
- public MobileTexture(byte[] data){
- w=I(data,67);h=I(data,71);
- if(w<4||h<4||w>8192||h>8192||w*h>16777216||(w%4+h%4)!=0||I(data,18)!=5||I(data,79)!=w*h)throw new InvalidDataException("Unsupported mobile texture encoding");
- var t=Expand(data,w*h);
+ // Only the layout is kept. Pixels are decoded a few rows at a time when a renderer asks for them.
+ public const int MaxShift=2,Align=4<<MaxShift;
+ public int left,top,w,h,width,height;
+ public int UsedWidth{get{return Math.Min(width,w-left);}}
+ public int UsedHeight{get{return Math.Min(height,h-top);}}
+ public static int Size(byte[] data){
+ if(data.Length<88)throw new InvalidDataException("Unsupported mobile texture encoding");
+ int w=I(data,67),h=I(data,71);
+ if(w<4||h<4||w>8192||h>8192||(w%4+h%4)!=0||I(data,18)!=5||I(data,79)!=w*h)throw new InvalidDataException("Unsupported mobile texture encoding");
+ return w*h;
+ }
+ public static void Read(byte[] data,byte[] texels){Expand(data,texels,Size(data));}
+ public MobileTexture(byte[] data,byte[] t){
+ w=I(data,67);h=I(data,71);Read(data,t);
  left=w;top=h;int right=0,bottom=0;
  for(int y=0;y<h;y+=4)for(int x=0;x<w;x+=4){
  int p=y*w+x*4;if(t[p]==0&&t[p+1]<16)continue;
  left=Math.Min(x,left);top=Math.Min(y,top);right=Math.Max(right,x+4);bottom=Math.Max(bottom,y+4);}
- if(right==0)return;
- int width=right-left,height=bottom-top;
- int[] pixels=new int[width*height];
- for(int y=top;y<bottom;y+=4)for(int x=left;x<right;x+=4){
- int p=y*w+x*4;if(t[p]==0&&t[p+1]<16)continue;
- Decode(t,p,pixels,(y-top)*width+x-left,width);}
- image=BitmapSource.Create(width,height,96,96,PixelFormats.Pbgra32,null,pixels,width*4);image.Freeze();
+ if(right==0){left=top=0;return;}
+ width=(right-left+Align-1)/Align*Align;height=(bottom-top+Align-1)/Align*Align;
+ }
+ // Decodes four output rows. Each output pixel averages a square of 1<<shift source pixels.
+ void Rows(byte[] t,int row,int shift,int[] full,int[] small){
+ int rows=4<<shift,y0=top+row*rows,used=UsedWidth;
+ Array.Clear(full,0,full.Length);
+ for(int y=0;y<rows&&y0+y<h;y+=4)for(int x=0;x<used;x+=4){
+ int p=(y0+y)*w+(left+x)*4;if(t[p]==0&&t[p+1]<16)continue;
+ Decode(t,p,full,y*width+x,width);}
+ // Repeat the last row and column so padding does not darken an opaque edge.
+ if(used<width)for(int y=0;y<rows;y++)for(int x=used;x<width;x++)full[y*width+x]=full[y*width+used-1];
+ int last=h-y0;
+ if(last<=0){
+ last=1;for(int x=0;x<used;x+=4){int p=(h-4)*w+(left+x)*4;if(t[p]!=0||t[p+1]>=16)Decode(t,p,full,x,width);}
+ Array.Copy(full,3*width,full,0,width);for(int x=used;x<width;x++)full[x]=full[used-1];
+ }
+ if(last<rows)for(int y=last;y<rows;y++)Array.Copy(full,(last-1)*width,full,y*width,width);
+ if(shift==0)return;
+ int n=1<<shift,round=1<<(2*shift-1),wide=width>>shift;
+ for(int y=0;y<4;y++)for(int x=0;x<wide;x++){
+ int a=round,r=round,g=round,b=round;
+ for(int j=0;j<n;j++)for(int i=0;i<n;i++){int c=full[(y*n+j)*width+x*n+i];a+=(int)((uint)c>>24);r+=c>>16&255;g+=c>>8&255;b+=c&255;}
+ small[y*wide+x]=a>>2*shift<<24|r>>2*shift<<16|g>>2*shift<<8|b>>2*shift;
+ }}
+ void Each(byte[] t,int shift,Action<int,int[]> use){
+ int wide=width>>shift;
+ Parallel.For(0,height>>shift+2,
+ ()=>new[]{new int[width*(4<<shift)],shift==0?null:new int[wide*4]},
+ (row,state,buf)=>{Rows(t,row,shift,buf[0],buf[1]);use(row,shift==0?buf[0]:buf[1]);return buf;},buf=>{});
+ }
+ public byte[] Pixels(byte[] t,int shift){
+ int row=(width>>shift)*16;var data=new byte[row*(height>>shift+2)];
+ Each(t,shift,(y,src)=>Buffer.BlockCopy(src,0,data,y*row,row));
+ return data;
+ }
+ // BC7 takes one byte per pixel instead of four and the GPU samples it directly.
+ // A small layer that would lose visible detail (under 40 dB) returns null so the caller keeps it uncompressed.
+ public byte[] Compress(byte[] t,int shift){
+ int wide=width>>shift;long total=0,seen=0;var data=new byte[wide*(height>>shift)];
+ Each(t,shift,(y,src)=>{long sum=0,n=0;for(int x=0;x<wide;x+=4)sum+=Bc7.Encode(src,x,wide,data,y*wide*4+x*4);
+ for(int i=0;i<wide*4;i++)if(src[i]!=0)n++;Interlocked.Add(ref total,sum);Interlocked.Add(ref seen,n);});
+ return data.Length<2097152&&total>6.5*4*seen?null:data;
  }
 }
-
