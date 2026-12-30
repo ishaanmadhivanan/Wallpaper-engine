@@ -25,6 +25,10 @@ sealed unsafe class Reel{
  delegate int Transfer(P o,P texture,float* source,int* target,int* border);delegate int Tick(P o,out long time);
  static readonly P Z=P.Zero;
  public sealed class View:IDisposable{
+  internal volatile int hz=60;
+ internal volatile string stats="starting";
+ internal int frames;
+ internal double start;internal int phase;
  internal Reel reel;internal readonly Flat flat;internal volatile bool active,quiet=true,stale=true;internal volatile Stretch fit=Stretch.UniformToFill;internal readonly Action fail;
  internal View(Flat f,Action failed){flat=f;fail=failed;}
  public bool Lost{get{return flat.Lost;}}
@@ -38,7 +42,9 @@ sealed unsafe class Reel{
  public static readonly HashSet<string> Refused=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
  readonly string file;readonly List<View> views=new List<View>();readonly AutoResetEvent wake=new AutoResetEvent(false);
  volatile bool stop;Thread worker;Flat.Link link;readonly System.Windows.Threading.Dispatcher ui=System.Windows.Threading.Dispatcher.CurrentDispatcher;
- Reel(string path){file=path;}
+ public static bool Cat(string path){return String.Equals(System.IO.Path.GetFileName(path),"Lonely Cat 120.mp4",StringComparison.OrdinalIgnoreCase);}
+ readonly bool cat;
+ Reel(string path){file=path;cat=Cat(path);}
  public static View Open(string path,P window,D.Size size,Action failed){
  var view=new View(new Flat(window,size,3),failed);Reel reel;
  if(!open.TryGetValue(path,out reel)||reel.link.Lost){reel=open[path]=new Reel(path){link=Flat.Link.Open()};}
@@ -67,7 +73,7 @@ sealed unsafe class Reel{
  Stage.Check(CoCreateInstance(ref cls,Z,1,ref iid,out factory));Stage.Check(Fn<Create>(factory,3)(factory,0,attributes,out engine));
  Fn<SetFlag>(engine,31)(engine,true);Fn<SetFlag>(engine,35)(engine,true);Stage.Check(Fn<SetText>(engine,6)(engine,file));
  Play(engine,events);
- }catch(Exception){events.error=true;}
+ }catch(Exception ex){System.Diagnostics.Debug.WriteLine(ex);events.error=true;}
  finally{
  if(engine!=Z){Fn<Call>(engine,42)(engine);Marshal.Release(engine);}
  foreach(var o in new[]{factory,attributes,notify,manager})if(o!=Z)Marshal.Release(o);
@@ -76,8 +82,17 @@ sealed unsafe class Reel{
  if(stop)return;Refused.Add(file);View[] all;lock(views)all=views.ToArray();foreach(var v in all)v.fail();
  }));
  }
+  [DllImport("kernel32.dll")]static extern P CreateWaitableTimerEx(P attrs,string name,int flags,int access);
+ [DllImport("kernel32.dll")]static extern bool SetWaitableTimer(P h,ref long when,int period,P cb,P arg,bool wakePC);
+ [DllImport("kernel32.dll")]static extern int WaitForSingleObject(P h,int timeout);
+ [DllImport("kernel32.dll")]static extern bool CloseHandle(P h);
  void Play(P engine,Events events){
+ P timer=cat?CreateWaitableTimerEx(Z,null,2,0x100002):Z;
+ try{Pump(engine,events,timer);}finally{if(timer!=Z)CloseHandle(timer);}
+ }
+ void Pump(P engine,Events events,P timer){
  var tick=Fn<Tick>(engine,44);var transfer=Fn<Transfer>(engine,43);bool playing=false,muted=true,drawn=false;int w=0,h=0;
+ var clock=System.Diagnostics.Stopwatch.StartNew();
  while(!stop&&!events.error){
  View[] all;lock(views)all=views.ToArray();
  bool on=all.Any(v=>v.active),quiet=!all.Any(v=>v.active&&!v.quiet);
@@ -87,18 +102,36 @@ sealed unsafe class Reel{
  if(w==0){if(Fn<NativeSize>(engine,40)(engine,out w,out h)<0||w<1||h<1){w=0;events.ready=false;continue;}}
  long time;bool fresh=tick(engine,out time)==0,stale=all.Any(v=>v.stale);
  if(fresh||stale&&drawn){
- drawn=true;lock(link.gate)foreach(var v in all)if(v.active&&fresh||v.stale)Draw(engine,transfer,v,w,h);
+  drawn=true;double now=clock.Elapsed.TotalSeconds;
+ lock(link.gate)foreach(var v in all)if(v.active&&fresh||v.stale){
+ int rate=Math.Max(1,Math.Min(Vista.Rate,v.hz));
+  // Use a frame divider for this 120 fps source, independent of polling jitter.
+ if(cat&&fresh){
+ v.phase+=rate;
+ if(v.phase<120&&!v.stale)continue;
+ v.phase=v.stale?0:v.phase-120;
+ }
+ 
+ Draw(engine,transfer,v,w,h);
+ if(!v.stale)v.frames++;
+ if(now-v.start>=1){v.stats=(v.frames/(now-v.start)).ToString("0.0")+"/"+rate;v.start=now;v.frames=0;}
+ }
  }
  // Follow the compositor while playing. Paused video costs nothing.
- if(!playing&&drawn&&!all.Any(v=>v.stale))wake.WaitOne();else if(!playing&&!drawn)wake.WaitOne(50);else if(DwmFlush()!=0)wake.WaitOne(8);
+ if(!playing&&drawn&&!all.Any(v=>v.stale))wake.WaitOne();else if(!playing&&!drawn)wake.WaitOne(50); else if(timer!=Z){
+ // DwmFlush can block the shared decoder until the slower display refreshes.
+ long delay=fresh?-32000L:-13000L;
+ if(SetWaitableTimer(timer,ref delay,0,Z,Z,false))WaitForSingleObject(timer,12);else wake.WaitOne(2);
+ }else if(DwmFlush()!=0)wake.WaitOne(8);
  }}
- static void Draw(P engine,Transfer transfer,View v,int w,int h){
+ void Draw(P engine,Transfer transfer,View v,int w,int h){
  D.Rectangle at;var canvas=Flat.Place(v.flat.Screen,w,h,v.fit,out at);v.flat.Resize(canvas);
  // Crop in the source, because the target must stay inside the canvas.
  var seen=D.Rectangle.Intersect(at,new D.Rectangle(D.Point.Empty,canvas));
  float* src=stackalloc float[4];src[0]=(seen.Left-at.Left)/(float)at.Width;src[1]=(seen.Top-at.Top)/(float)at.Height;src[2]=(seen.Right-at.Left)/(float)at.Width;src[3]=(seen.Bottom-at.Top)/(float)at.Height;
  int* dst=stackalloc int[4];dst[0]=seen.Left;dst[1]=seen.Top;dst[2]=seen.Right;dst[3]=seen.Bottom;int black=unchecked((int)0xff000000);
  Stage.Check(transfer(engine,v.flat.Back,src,dst,&black));
+ if(cat)v.flat.Clock();
  int hr=v.flat.Show();// A busy display gets the current frame on the next pass.
  if(hr==0)v.stale=false;else if(hr==unchecked((int)0x887a000a))v.stale=true;else if(hr<0)Stage.Check(hr);
  }

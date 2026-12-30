@@ -33,6 +33,7 @@ static class Settings{
  if(o.key=="newproperty"||o.key=="newproperty3")for(int i=0;i<o.choices.Count;i++)o.choices[i]=new KeyValuePair<string,string>(o.choices[i].Key,i==0?"Off":Words.styles[Math.Min(i-1,Words.styles.Length-1)]);
  named.Add(o);
  }
+ named.Insert(0,Own("drift.dragonAttack","Scene","Dragon attack loop","bool","false"));
  found=named;
  }
  bool clock=scene.nodes.Any(n=>n.text&&n.words.script),music=scene.nodes.Any(n=>n.effects.Any(e=>Scene.IsBars(e)||e.Combo("AUDIOPROCESSING",0)>0));

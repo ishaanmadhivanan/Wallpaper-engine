@@ -17,12 +17,12 @@ using System.Threading;
 using Path=System.IO.Path;
 
 class Vista:FrameworkElement {
- public static string[] names={"Moonrise","Apricot dusk","Polar tide"};
- public static string[] palettes={"10102E 514691 E5A2BC FFF5DB 674C8C 3F356F 242049 10112F","3B3058 DD6674 FFCA85 FFE7A9 B55663 813E5B 472C4E 201C36","071632 127286 8CFFCB CCFFF3 33828F 215275 163853 081E37"};
+ public static string[] names={"Moonrise","Apricot dusk","Polar tide","Lonely Cat"};
+ public static string[] palettes={"10102E 514691 E5A2BC FFF5DB 674C8C 3F356F 242049 10112F","3B3058 DD6674 FFCA85 FFE7A9 B55663 813E5B 472C4E 201C36","071632 127286 8CFFCB CCFFF3 33828F 215275 163853 081E37","041216 155348 47EDAC B7FFDD 0B584C 215275 163853 081E37"};
  public Brush[] c;
  DispatcherTimer tick=new DispatcherTimer(DispatcherPriority.Background);
  double t;
- public Vista(int n){
+ CatPond pond; public Vista(int n){if(n==3)pond=new CatPond();
  c=palettes[n].Split(' ').Select(x=>(Brush)new SolidColorBrush((Color)ColorConverter.ConvertFromString("#"+x))).ToArray();
  tick.Interval=TimeSpan.FromMilliseconds(100);tick.Tick+=delegate{t+=tick.Interval.TotalSeconds;InvalidateVisual();};
  }
@@ -47,7 +47,7 @@ class Vista:FrameworkElement {
  }
 
  protected override void OnRender(DrawingContext d){
- double w=ActualWidth,h=ActualHeight;if(w*h==0)return;
+ double w=ActualWidth,h=ActualHeight;if(w*h==0)return;if(pond!=null){pond.Draw(d,w,h,t,Animating);return;}
  Func<int,Color> col=i=>((SolidColorBrush)c[i]).Color;
  var sky=new LinearGradientBrush(col(0),col(2),90);sky.GradientStops.Add(new GradientStop(col(1),.43));
  d.DrawRectangle(sky,null,new Rect(0,0,w,h));
@@ -78,7 +78,7 @@ class Player:Grid,IDisposable{
  public Gpu gpu; public Package package; public Pane pane; Vista scene; Movie movie; Image image; D.Image gif; DispatcherTimer timer;int frame,count;byte[] delays;
  // Kind of file. Desktop media goes through Flat and Reel. The WPF controls serve the preview and are the fallback.
  public readonly bool Media,Video;bool picture,animated;
- Flat flat;Reel.View reel;VideoPane video;D.Bitmap canvas;D.Rectangle place;WriteableBitmap surface;Stretch fit=Stretch.UniformToFill;
+ Flat flat;public Reel.View reel;VideoPane video;D.Bitmap canvas;D.Rectangle place;WriteableBitmap surface;Stretch fit=Stretch.UniformToFill;
  readonly Action<Player,string> error;readonly D.Size area;
  public bool failed,playing; public string key;
  public bool Direct{get{return flat!=null||reel!=null;}}
@@ -227,7 +227,7 @@ class Desktop:IDisposable{
 
  public string Speed(){
  var name=F.Screen.FromRectangle(bounds).DeviceName.Replace(@"\\.\DISPLAY","D");
- if(player.gpu==null)return name+" media";
+ if(player.reel!=null)return name+" "+(player.playing?player.reel.stats:"paused");if(player.gpu==null)return name+" media";
  player.gpu.hz=Gpu.Hertz(bounds);return name+" "+player.gpu.status;
  }
  public bool Full(){
@@ -261,7 +261,7 @@ class Desktop:IDisposable{
  host=new HwndSource(opt);
  try{
   if(p.package!=null)p.gpu=new Gpu(host.Handle,p.package,bounds);
- if(p.Media){try{p.Attach(host.Handle);}catch(Exception){if(test!=Z)throw;p.ShowMedia();}}
+ if(p.Media){try{p.Attach(host.Handle);if(p.reel!=null)p.reel.hz=Gpu.Hertz(bounds);}catch(Exception){if(test!=Z)throw;p.ShowMedia();}}
  if(p.gpu==null&&!p.Direct)composition=new Composition(host.Handle,p,bounds);
  if(!SetWindowPos(host.Handle,icons,pos.X,pos.Y,bounds.Width,bounds.Height,0x50))throw new Exception("Could not attach to desktop."); if(!CheckLayer())throw new Exception("Windows hid the wallpaper layer. Try enabling desktop icons.");
  }catch{if(p.gpu!=null){p.gpu.Dispose();p.gpu=null;}if(composition!=null)composition.Dispose();host.Dispose();throw;}
@@ -282,7 +282,7 @@ class Drift{
 if(live!=null&&live.items.Any(d=>d.player==p))Stop();if(p==sample)B("apply").IsEnabled=false;Say(msg);}
  void Library(){
  var list=UI<StackPanel>("library");list.Children.Clear();
- foreach(string id in (File.Exists(Sakura)?new[]{Sakura}:new string[0]).Concat(workshop.Keys.OrderBy(NameOf)).Concat(Vista.names).Concat(recent).Distinct(StringComparer.OrdinalIgnoreCase)){
+ foreach(string id in (File.Exists(Sakura)?new[]{Sakura}:new string[0]).Concat(workshop.Keys.OrderBy(NameOf)).Concat(Vista.names.OrderByDescending(name=>name=="Lonely Cat")).Concat(recent).Distinct(StringComparer.OrdinalIgnoreCase)){
  string item=id;int n=Array.IndexOf(Vista.names,item);
  var b=new Button{Margin=new Thickness(0,0,0,8),Padding=new Thickness(10),ToolTip=item};
  var row=new StackPanel{Orientation=Orientation.Horizontal,Width=170};
@@ -290,12 +290,17 @@ if(live!=null&&live.items.Any(d=>d.player==p))Stop();if(p==sample)B("apply").IsE
  else row.Children.Add(new TextBlock{Text=Path.GetExtension(id).TrimStart('.').ToUpperInvariant(),Width=48,Foreground=Brushes.Aquamarine,FontSize=11,VerticalAlignment=VerticalAlignment.Center});
  row.Children.Add(new TextBlock{Text=NameOf(id),Width=102,Margin=new Thickness(9,0,0,0),TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center});
  b.Content=row;b.Click+=delegate{Select(item);};list.Children.Add(b);
+ if(n==3){
+ var link=new Button{Content="Lonely Cat  ·  Steam ↗",ToolTip="Original Lonely Cat on Steam Workshop (external link)",Margin=new Thickness(0,0,0,8)};
+ link.Click+=delegate{try{System.Diagnostics.Process.Start("https://steamcommunity.com/sharedfiles/filedetails/?id=3299228616");}catch{Say("Open Steam Workshop item 3299228616 in your browser.");}};
+ list.Children.Add(link);
+ }
  }}
  void Select(string id){
  try{
  var p=new Player(id,Fail,new D.Size(1280,800),true);preview.Children.Clear();if(sample!=null)sample.Dispose();sample=p;preview.Children.Add(p);chosen=id;if(p.pane!=null)p.pane.Moved+=Changed;Tune();
  UI<TextBlock>("title").Text=NameOf(id);
- UI<TextBlock>("detail").Text=id==Sakura?"Mobile scene   /   熠烛   ·   Art by 是扶苏吖":Array.IndexOf(Vista.names,id)>=0?"Animated scene   /   Drift originals":id;
+ UI<TextBlock>("detail").Text=Reel.Cat(id)?"120 fps   /   Local clock   ·   Date   ·   System audio spectrum":id=="Lonely Cat"?"Drift edition   /   Local clock   ·   Reacts to system playback":id==Sakura?"Mobile scene   /   熠烛   ·   Art by 是扶苏吖":Array.IndexOf(Vista.names,id)>=0?"Animated scene   /   Drift originals":id;
  B("apply").IsEnabled=true;
  if(live==null)paused=false;
  Say(live==null?"Preview only. Choose Set wallpaper to start.":live.Label+" active · Choose Set wallpaper to apply this preview.");
@@ -426,7 +431,7 @@ if(live!=null&&live.items.Any(d=>d.player==p))Stop();if(p==sample)B("apply").IsE
  if(sample!=null)sample.Update(play&&(sample.package!=null||live==null||!live.items.Any(d=>d.player.key==sample.key))&&win.IsVisible&&win.WindowState!=WindowState.Minimized,live!=null||On("mute"),stretch);
  B("pause").Content=paused?"Resume":"Pause";B("stop").IsEnabled=live!=null;
  B("fit").Content=new[]{"Fill","Fit","Stretch"}[mode];
- win.Title="Drift 1.9   /   "+(power?"Paused on battery":game?"Desktop covered":paused?"Paused":live==null?"Preview":"Live wallpaper")+usage;if(live!=null&&live.items.Any(d=>d.player.package!=null))win.Title+="   /   Submitted FPS   "+String.Join("   ·   ",live.items.Select(d=>d.Speed()));
+ win.Title="Drift 1.16   /   "+(power?"Paused on battery":game?"Desktop covered":paused?"Paused":live==null?"Preview":"Live wallpaper")+usage;if(live!=null&&live.items.Any(d=>d.player.package!=null||Reel.Cat(d.player.key)))win.Title+="   /   Submitted FPS   "+String.Join("   ·   ",live.items.Select(d=>d.Speed()));
  }
  void Show(){win.Show();win.WindowState=WindowState.Normal;win.Activate();if(sample==null&&chosen!=null)Select(chosen);Refresh();}
  void Quit(){exit=true;win.Close();Application.Current.Shutdown();}
@@ -506,7 +511,7 @@ if(live!=null&&live.items.Any(d=>d.player==p))Stop();if(p==sample)B("apply").IsE
  menu.Items.Add("Quit Drift",null,delegate{Quit();});tray.ContextMenuStrip=menu;tray.DoubleClick+=delegate{Show();};
  win.Closing+=(o,e)=>{if(!exit&&live!=null){e.Cancel=true;win.Hide();DropPreview();Refresh();return;}
  Keep();tray.Dispose();if(live!=null)live.Dispose();if(sample!=null)sample.Dispose();};
- win.Show();WatchMove();Select(Vista.names[0]);if(File.Exists(Sakura)){UI<ComboBox>("rate").SelectedIndex=F.SystemInformation.PowerStatus.PowerLineStatus==F.PowerLineStatus.Offline?2:4;Select(Sakura);}
+ win.Show();WatchMove();string cat=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Lonely Cat 120.mp4");if(File.Exists(cat)){UI<ComboBox>("rate").SelectedIndex=4;Open(cat);}else if(File.Exists(Sakura)){UI<ComboBox>("rate").SelectedIndex=F.SystemInformation.PowerStatus.PowerLineStatus==F.PowerLineStatus.Offline?2:4;Select(Sakura);}else Select(Vista.names[0]);
  var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
  timer.Tick+=delegate{Poll();};timer.Start(); }
  static EventWaitHandle wake;
@@ -515,14 +520,14 @@ if(live!=null&&live.items.Any(d=>d.player==p))Stop();if(p==sample)B("apply").IsE
  try{
  var app=new Application();var d=new Drift();
  if(test){d.Test();return;}
- bool first;wake=new EventWaitHandle(false,EventResetMode.AutoReset,"Local\\DriftWallpaper_v19",out first);
+ bool first;wake=new EventWaitHandle(false,EventResetMode.AutoReset,"Local\\DriftWallpaper_v116",out first);
  if(!first){wake.Set();return;}
  d.Start();app.Run();
  }catch(Exception e){if(test)File.WriteAllText("work/test.txt",e.ToString());else MessageBox.Show(e.Message,"Drift");}
  }
  void Test(){
  using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("ui"))win=(Window)XamlReader.Load(stream);
- preview=UI<Grid>("preview");Options();Library();win.Show();WatchMove();Select(Vista.names[1]);win.UpdateLayout();
+ preview=UI<Grid>("preview");Options();Library();win.Show();WatchMove();Select(Vista.names[3]);win.UpdateLayout();if(sample.key!="Lonely Cat")throw new Exception("Cat preview failed");
  bool handled=false;
  foreach(int rate in new[]{0,4}){
  UI<ComboBox>("rate").SelectedIndex=rate;Refresh();
@@ -542,7 +547,7 @@ if(live!=null&&live.items.Any(d=>d.player==p))Stop();if(p==sample)B("apply").IsE
  var bmp=new RenderTargetBitmap((int)win.ActualWidth,(int)win.ActualHeight,96,96,PixelFormats.Pbgra32);bmp.Render(win);
  var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bmp));using(var f=File.Create("work/test.png"))enc.Save(f);
  Select(Path.GetFullPath("work/test.png"));
- using(var host=new Desktop(new Player(Vista.names[2],Fail,new D.Size(480,270)),new WindowInteropHelper(win).Handle,new D.Rectangle(0,0,480,270))){
+ using(var host=new Desktop(new Player(Vista.names[3],Fail,new D.Size(480,270)),new WindowInteropHelper(win).Handle,new D.Rectangle(0,0,480,270))){
  host.player.Update(true,true,Stretch.Fill);host.player.Update(false,true,Stretch.Fill);
  File.WriteAllText("work/test.txt",Displays.Signature()+" drag checks passed, loaded "+sample.key+" child "+host.player.ActualWidth+" x "+host.player.ActualHeight);}
   if(File.Exists(Sakura)){

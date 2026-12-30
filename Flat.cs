@@ -7,7 +7,7 @@ using P=System.IntPtr;
 
 // Puts a photo, GIF or video straight on a display through one swap chain. WPF would keep several full-screen copies.
 // The canvas is never larger than the display or finer than the source. The compositor scales it to fit.
-sealed unsafe class Flat:IDisposable{
+sealed unsafe partial class Flat:IDisposable{
  [DllImport("d3d11.dll")]static extern int D3D11CreateDevice(P adapter,int driver,P sw,uint flags,P levels,int count,int sdk,out P dev,out int feature,out P ctx);
  [DllImport("dxgi.dll")]static extern int CreateDXGIFactory1(ref Guid id,out P factory);
  [DllImport("dcomp.dll")]static extern int DCompositionCreateDevice(P dxgi,ref Guid iid,out P device);
@@ -66,7 +66,7 @@ sealed unsafe class Flat:IDisposable{
  Stage.Check(Stage.Fn<Stage.Chain>(factory,24)(factory,link.dev,desc,Z,out next));
  }finally{Marshal.Release(factory);}
  int hr=Stage.Fn<Stage.GetBuffer>(next,9)(next,0,ref tex,out buffer);if(hr<0){Marshal.Release(next);Stage.Check(hr);}
- Drop();chain=next;back=buffer;canvas=size;present=Stage.Fn<Stage.Swap>(chain,8);
+ positioned=D.Size.Empty;Drop();chain=next;back=buffer;canvas=size;present=Stage.Fn<Stage.Swap>(chain,8);
  float* m=stackalloc float[6];m[0]=screen.Width/(float)size.Width;m[1]=m[2]=m[4]=m[5]=0;m[3]=screen.Height/(float)size.Height;
  Stage.Check(Stage.Fn<SetMatrix>(visual,8)(visual,m));Stage.Check(Stage.Fn<SetPointer>(visual,15)(visual,chain));Stage.Check(Stage.Fn<Call>(compositor,3)(compositor));
  }
@@ -75,6 +75,6 @@ sealed unsafe class Flat:IDisposable{
  void Drop(){if(back!=Z)Marshal.Release(back);if(chain!=Z)Marshal.Release(chain);back=chain=Z;}
  public void Dispose(){
  lock(link.gate){
- if(visual!=Z)Marshal.Release(visual);if(target!=Z)Marshal.Release(target);if(compositor!=Z)Marshal.Release(compositor);visual=target=compositor=Z;Drop();Stage.Fn<Stage.Empty>(link.ctx,111)(link.ctx);link.Close();}
+ EndClock();if(visual!=Z)Marshal.Release(visual);if(target!=Z)Marshal.Release(target);if(compositor!=Z)Marshal.Release(compositor);visual=target=compositor=Z;Drop();Stage.Fn<Stage.Empty>(link.ctx,111)(link.ctx);link.Close();}
  }
 }

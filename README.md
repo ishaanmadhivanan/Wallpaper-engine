@@ -1,12 +1,41 @@
-# Drift | Wallpaper Engine
+# Drift • Live wallpapers
+
+[**Download for Mac · Apple Silicon**](https://github.com/ishaanmadhivanan/Wallpaper-engine/releases/download/v1.16/Drift-Mac-Apple-Silicon.zip) · [**Download for Windows · x64**](https://github.com/ishaanmadhivanan/Wallpaper-engine/releases/download/v1.16/Drift-1.16.exe)
+
+## Mac preview · M1 and later, macOS 13+
+
+Unzip the download, move **Drift** into Applications and open it. Pick a local MP4, MOV or photo. Use **≋ Drift** in the menu bar to switch wallpapers, adjust the clock, fit the picture, pause playback or restore your desktop. Drift remembers your last selection and can cover the main display or all connected displays.
+
+The optional audio visualizer requests macOS capture permission. It processes system audio locally and stores no recordings. Leave it off to use the wallpaper without capture access.
+
+The Mac build is ad-hoc signed and has no Apple notarization. If macOS blocks it, review the source and build locally with Xcode Command Line Tools using `bash build-mac.sh`. Find the app under `outputs`.
+
+Mac uses video playback for Red Warbler and Lonely Cat. The interactive mobile scene controls are Windows-only. Artwork and wallpaper videos are separate from this repository.
+
+### Export Red Warbler for Mac
+
+On Windows with FFmpeg installed, run `.\build-export.ps1`, then `.\outputs\Export.exe "path\to\scene.mpkg" "path\to\ffmpeg.exe" "Red Warbler Calm.mp4"`. Append `nvenc` for compatible NVIDIA hardware. This creates a silent 40-second 1080p60 video using the calm dragon and blade settings. Transfer the MP4 to your Mac and select it in Drift.
+
+## Windows · 1.16
+
 
 A portable animated wallpaper player for Windows 11 x64, built with C# and WPF.
 
 ## Run
 
-Build the app using the steps below, then open `outputs\Drift-1.9.exe`. Choose one of three animated scenes or drop a local video, GIF or image onto the window. Click **Set wallpaper**. Close the window to keep playing in the tray. Use **Restore desktop** to remove the wallpaper, or **Quit** to exit.
+Build the app using the steps below, then open `outputs\Drift-1.16.exe`. Choose one of four animated scenes or drop a local video, GIF or image onto the window. Click **Set wallpaper**. Close the window to keep playing in the tray. Use **Restore desktop** to remove the wallpaper, or **Quit** to exit.
 
 Video format support depends on Windows codecs. Start with an H.264 MP4. Click **Scan Steam Workshop** to find downloaded Wallpaper Engine Video projects. You can also drop the project folder or project.json onto Drift. The scan reads local Steam library metadata only. It does not subscribe, download or copy files. Unsubscribing can remove the video. Scene, Web and Application projects require Wallpaper Engine. Recent file paths stay in the local app data folder.
+
+## Lonely Cat 120 video
+
+Keep the separately provided Lonely Cat 120.mp4 beside Drift-1.16.exe. Drift preselects that file at startup. Click Set wallpaper. This H.264 video was converted offline from the silent 50 fps DesktopHut Lonely Cat Chill wallpaper using bidirectional optical flow at 2560 × 1440. The file has 1140 frames and runs for 9.5 seconds. Interpolation may introduce small artifacts. The original 4K file remains separate.
+
+The player recognizes this filename for a local 24-hour clock, date, and spectrum. These are rendered live using DirectComposition and the Windows audio output, with no microphone or saved audio. Mute controls wallpaper sound only. The clock and spectrum update during playback and stop when playback pauses. The control window holds a still preview when the same video is playing on the desktop. The title measures successful swap-chain submissions. Windows may display fewer frames. Hardware-capable Media Foundation playback is required for overlays.
+
+## Lonely Cat
+
+Choose **Lonely Cat** in the library for an original Drift scene with a local clock and an audio spectrum. While animating, the scene analyzes Windows playback in memory. It saves no audio and uses no microphone. The **Lonely Cat · Steam** button opens [the original Workshop listing](https://steamcommunity.com/sharedfiles/filedetails/?id=3299228616). The original project, artwork and music are separate and are not included.
 
 ## Mobile scenes
 
@@ -22,6 +51,7 @@ Red Warbler starts with a 120 fps desktop target when plugged in and 30 fps when
 
 Select a scene and click **Customize**. Changes apply at once to the preview and the desktop, and are saved for that wallpaper.
 
+- **Red Warbler → Scene → Dragon attack loop** starts off. The dragon, crane and katana move gently through their idle poses. The blade stays on screen and its flames, reflection and optional audio bars skip the attack fades. Enable **Dragon attack loop** to restore the original chase. With the attack off, **Flowing motion** controls the idle dragon and the flow effects. The setting applies to this wallpaper only.
 - **Scene** has the backgrounds, your own background picture, petals, smoke, flames, mouse petals, flowing motion and mouse depth.
 - **Clock** has eight styles in two corners, colors, 12-hour time and seconds.
 - **Music** and **Bottom bars** set the bars that follow the PC's sound.

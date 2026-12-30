@@ -1,0 +1,4 @@
+New-Item -ItemType Directory -Force outputs | Out-Null
+$f = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
+& "$f\csc.exe" /nologo /target:exe /main:Export /platform:x64 /optimize+ /win32manifest:Drift.manifest /win32icon:Drift.ico /out:outputs\Export.exe /reference:System.Xaml.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:"$f\WPF\WindowsBase.dll" /reference:"$f\WPF\PresentationCore.dll" /reference:"$f\WPF\PresentationFramework.dll" /resource:ui.xaml,ui /unsafe Export.cs Drift.cs CatPond.cs Gpu.cs Composition.cs Workshop.cs Look.cs Settings.cs Package.cs Rig.cs MobileTexture.cs Bc7.cs Shaders.cs Sparks.cs Words.cs Listen.cs Scene.cs Picture.cs Pane.cs Customize.cs Flat.cs ClockLayer.cs Reel.cs Movie.cs /r:System.Web.Extensions.dll /r:System.Runtime.Serialization.dll
+if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }

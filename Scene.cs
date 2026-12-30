@@ -120,22 +120,44 @@ sealed class Scene{
  bool motion=!look.Has("drift.motion")||look.On("drift.motion"),music=look.Has("drift.music")&&look.On("drift.music");var sound=Listen.Levels;
  if(music&&step>0&&parts.Any(p=>(p.bars!=null||p.effects!=null&&p.effects.Any(e=>e.kind=="pulse"&&e.Combo("AUDIOPROCESSING",0)>0))&&p.node.Shown(look)))Listen.Want(look.Number("drift.gain",1));else if(!music)sound=silence;
  if(test!=null)sound=test;
+ bool calm=package.sakura&&!look.On("drift.dragonAttack");
  bool covered=package.sakura&&look["newproperty36"]!="0"&&look["newproperty36"]!="";
  Reg(0,2*sx/width,2*sy/height,2/package.width,2/package.height);
  for(int i=0;i<32;i++)Reg(24+i,sound[i*2],sound[i*2+1],0,0);
  foreach(var p in parts){
  var node=p.node;if(!node.Shown(look)||p.back&&covered)continue;
- double alpha=node.alpha.At(0,look,time);if(alpha<=.001)continue;
+ double poseTime=PoseTime(node,time,calm,motion);
+ double alpha=node.alpha.At(0,look,poseTime);if(alpha<=.001)continue;
  // Red Warbler masks these bars with her full-size silhouette, so they follow her body.
  if(p.bars!=null&&package.sakura&&p.mask!=null){var body=package.nodes.FirstOrDefault(n=>n.id==21);if(body!=null){node=body;p.outline=true;}}
- double x,y;Shift(node,view,time,out x,out y);var m=node.World(look,time);m.x+=x-package.width/2;m.y+=y-package.height/2;
- if(p.tex!=null)Layer(p,m,alpha,time,motion,sound);
- else if(p.bars!=null)Bars(p,m,alpha,time);
+ double x,y;Shift(node,view,poseTime,out x,out y);var m=node.World(look,poseTime);m.x+=x-package.width/2;m.y+=y-package.height/2;
+ if(p.tex!=null)Layer(p,m,alpha,time,poseTime,motion,sound);
+ else if(p.bars!=null)Bars(p,m,alpha,poseTime);
  else if(node.particle!=null)Particles(p,m,alpha,view,step,sx,sy,width,height);
  else Text(p,m,alpha,view,width/sx*.5,height/sy*.5);
  }}
  void Place(Affine m,double alpha,double additive){Reg(1,m.a,m.c,m.b,m.d);Reg(2,m.x,m.y,Math.Min(1,Math.Max(0,alpha)),additive);}
- void Layer(Part p,Affine m,double alpha,double time,bool motion,float[] sound){
+ // Red Warbler pairs the dragon strike and the crane escape at about 20 seconds.
+ // Ease the rigs back through their idle poses. Keep the shader clock independent
+ // so flowing textures never reverse or pause at a turn.
+ internal static double PoseTime(Node n,double time,bool calm,bool motion){
+ if(!calm)return time;
+ bool dragon=n.id==266&&n.name=="龙";
+ if(dragon&&!motion)return 0;
+ // Both flames and the glint fade out for the throw. Sample their stable
+ // keyframes, while the flame shaders and live spectrum keep running.
+ switch(n.id){
+ case 242: case 246: case 391: case 510: case 654:return 10;
+ }
+ if(dragon||(n.id==403&&n.name=="朱鹤")||(n.id==278&&n.name=="刀")){
+ double t=time%40;if(t>20)t=40-t;
+ if(t<1)return .5*t*t;
+ if(t>19)return 19-.5*(20-t)*(20-t);
+ return t-.5;
+ }
+ return time;
+ }
+ void Layer(Part p,Affine m,double alpha,double time,double poseTime,bool motion,float[] sound){
  Place(m,alpha,0);for(int i=0;i<8;i++)frame[12+i]=p.crop[i];
  for(int i=0;i<p.effects.Count;i++){
  var e=p.effects[i];double on=e.visible.On(look)?1:0,still=motion?on:0;int k=8+i*2;
@@ -147,7 +169,7 @@ sealed class Scene{
  else if(e.kind=="opacity")Reg(k,e.Get("1","alpha").At(0,look,time),0,0,on);
  else{var c=e.Get("1 0 0","color");Reg(k,c.At(0,look,time),c.At(1,look,time),c.At(2,look,time),on);Reg(k+1,e.Get("1","alpha").At(0,look,time),0,0,0);}
  }
- if(node(p).rig!=null){node(p).rig.Pose(time,bones);canvas.Bones(bones);}
+ if(node(p).rig!=null){node(p).rig.Pose(poseTime,bones);canvas.Bones(bones);}
  object[] t2=p.textures;if(p.back&&custom!=null){t2=(object[])p.textures.Clone();t2[0]=custom;frame[12]=frame[13]=1;frame[14]=frame[15]=0;frame[16]=frame[17]=-1000;frame[18]=frame[19]=1000;}
  canvas.Draw(p.program,p.mesh,p.count,frame,t2);
  }
