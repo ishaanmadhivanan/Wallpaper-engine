@@ -1,0 +1,49 @@
+name: Drift 1.16 release
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release.yml']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: ./build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: outputs/Drift-1.16.exe
+          if-no-files-found: error
+  mac:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash build-mac.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: outputs/Drift-Mac-Apple-Silicon.zip
+          if-no-files-found: error
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: [mac, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Publish both builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum Drift-1.16.exe Drift-Mac-Apple-Silicon.zip > SHA256SUMS.txt
+          gh release create v1.16 Drift-1.16.exe Drift-Mac-Apple-Silicon.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'Drift 1.16 • Windows and Apple Silicon' --notes 'On Apple Silicon with macOS 13 or later, unzip the Mac build and open Drift. Use the menu bar to select a local video or image. The Mac preview is ad-hoc signed and has no Apple notarization. For Windows x64, download Drift-1.16.exe. Wallpaper files are separate.'
